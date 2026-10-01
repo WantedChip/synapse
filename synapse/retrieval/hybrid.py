@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
 from synapse.indexer.embedder import LocalEmbedder
 from synapse.retrieval.bm25 import BM25Index, BM25SearchResult
 from synapse.storage.vector import LanceVectorStore, VectorSearchResult
+
+if TYPE_CHECKING:
+    from synapse.storage.graph_store import SQLiteGraphStore
+
 
 logger = logging.getLogger(__name__)
 
@@ -170,12 +174,15 @@ def hybrid_search(
     status: str | None = None,
     note_path: str | None = None,
     channel_limit: int | None = None,
+    graph_store: SQLiteGraphStore | None = None,
+    rerank_alpha: float = 0.25,
 ) -> list[HybridSearchResult]:
     """
     Execute unified hybrid search across vector and BM25 lexical channels with RRF.
 
-    Retrieves candidates from both systems without dropping disjoint matches and merges
-    them according to Reciprocal Rank Fusion.
+    Retrieves candidates from both systems without dropping disjoint matches, merges
+    them according to Reciprocal Rank Fusion, and optionally applies graph centrality
+    re-ranking if a graph_store is provided.
 
     Args:
         query: User search query string.
@@ -189,6 +196,8 @@ def hybrid_search(
         status: Optional note status filter (e.g. 'draft', 'reviewed').
         note_path: Optional note path filter.
         channel_limit: Number of candidates to fetch per channel before fusion.
+        graph_store: Optional SQLiteGraphStore for topological centrality re-ranking.
+        rerank_alpha: Weight for graph score during re-ranking (default 0.25).
 
     Returns:
         List of HybridSearchResult models sorted by fused score.
@@ -225,14 +234,28 @@ def hybrid_search(
         )
 
     # 3. Fuse channels using RRF
-    return reciprocal_rank_fusion(
+    fused_results = reciprocal_rank_fusion(
         vector_results=vector_results,
         bm25_results=bm25_results,
         rrf_k=rrf_k,
-        top_k=top_k,
+        top_k=fetch_k if graph_store is not None else top_k,
         vector_weight=vector_weight,
         bm25_weight=bm25_weight,
     )
+
+    # 4. Optional graph-aware re-ranking
+    if graph_store is not None and fused_results:
+        from synapse.retrieval.rerank import graph_rerank
+
+        reranked = graph_rerank(
+            candidates=fused_results,
+            graph_store=graph_store,
+            alpha=rerank_alpha,
+            top_k=top_k,
+        )
+        return list(reranked)
+
+    return fused_results
 
 
 class HybridRetriever:
@@ -247,16 +270,20 @@ class HybridRetriever:
         vector_store: LanceVectorStore | None = None,
         bm25_index: BM25Index | None = None,
         embedder: LocalEmbedder | None = None,
+        graph_store: SQLiteGraphStore | None = None,
         rrf_k: int = DEFAULT_RRF_K,
         vector_weight: float = 1.0,
         bm25_weight: float = 1.0,
+        rerank_alpha: float = 0.25,
     ) -> None:
         self.vector_store = vector_store
         self.bm25_index = bm25_index
         self.embedder = embedder
+        self.graph_store = graph_store
         self.rrf_k = rrf_k
         self.vector_weight = vector_weight
         self.bm25_weight = bm25_weight
+        self.rerank_alpha = rerank_alpha
 
     def search(
         self,
@@ -265,18 +292,24 @@ class HybridRetriever:
         status: str | None = None,
         note_path: str | None = None,
         channel_limit: int | None = None,
+        graph_store: SQLiteGraphStore | None = None,
+        rerank_alpha: float | None = None,
     ) -> list[HybridSearchResult]:
         """Execute hybrid search using configured stores and parameters."""
+        effective_graph = self.graph_store if graph_store is None else graph_store
+        effective_alpha = self.rerank_alpha if rerank_alpha is None else rerank_alpha
         return hybrid_search(
             query=query,
             top_k=top_k,
             vector_store=self.vector_store,
             bm25_index=self.bm25_index,
             embedder=self.embedder,
+            graph_store=effective_graph,
             rrf_k=self.rrf_k,
             vector_weight=self.vector_weight,
             bm25_weight=self.bm25_weight,
             status=status,
             note_path=note_path,
             channel_limit=channel_limit,
+            rerank_alpha=effective_alpha,
         )

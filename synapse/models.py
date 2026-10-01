@@ -98,3 +98,58 @@ class IndexState(BaseModel):
         """Update the stored content hash for a note."""
         self.note_hashes[note_path] = hash_val
         self.remove_tombstone(note_path)
+
+
+class Subgraph(BaseModel):
+    """A topological subgraph of interconnected notes and directed edges."""
+
+    nodes: list[GraphNode] = Field(default_factory=list)
+    edges: list[GraphEdge] = Field(default_factory=list)
+    seed_notes: list[str] = Field(default_factory=list)
+    max_depth: int = 2
+
+    @property
+    def node_ids(self) -> set[str]:
+        """Set of all node identifiers in this subgraph."""
+        return {n.id for n in self.nodes}
+
+    @property
+    def node_map(self) -> dict[str, GraphNode]:
+        """Mapping of node IDs to GraphNode instances."""
+        return {n.id: n for n in self.nodes}
+
+    def get_node(self, node_id: str) -> GraphNode | None:
+        """Retrieve a node by identifier if present in the subgraph."""
+        for n in self.nodes:
+            if n.id == node_id:
+                return n
+        return None
+
+    def get_outgoing_edges(self, node_id: str) -> list[GraphEdge]:
+        """Retrieve all outgoing directed edges originating from node_id."""
+        return [e for e in self.edges if e.source_id == node_id]
+
+    def get_incoming_edges(self, node_id: str) -> list[GraphEdge]:
+        """Retrieve all incoming directed backlinks pointing to node_id."""
+        return [e for e in self.edges if e.target_id == node_id]
+
+    def get_connections(self, node_id: str) -> dict[str, list[GraphEdge]]:
+        """Return adjacent edge connections partitioned by directionality."""
+        return {
+            "outgoing": self.get_outgoing_edges(node_id),
+            "incoming": self.get_incoming_edges(node_id),
+        }
+
+    def get_adjacent_node_ids(self, node_id: str, direction: str = "both") -> set[str]:
+        """Return set of adjacent node IDs based on direction ('both', 'outgoing', 'incoming')."""
+        adj: set[str] = set()
+        if direction in ("outgoing", "both"):
+            adj.update(e.target_id for e in self.edges if e.source_id == node_id)
+        if direction in ("incoming", "both"):
+            adj.update(e.source_id for e in self.edges if e.target_id == node_id)
+        return adj
+
+    def get_neighbors(self, node_id: str, direction: str = "both") -> list[GraphNode]:
+        """Return adjacent GraphNode instances based on direction."""
+        adj_ids = self.get_adjacent_node_ids(node_id, direction=direction)
+        return [n for n in self.nodes if n.id in adj_ids]

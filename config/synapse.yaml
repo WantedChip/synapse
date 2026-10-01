@@ -25,3 +25,9 @@ ignored_folders:
 # Server configuration for local HTTP daemon and review UI.
 host: "127.0.0.1"
 port: 8765
+
+# Graph centrality re-ranking weight (alpha).
+# Final_Score = (1 - alpha) * RRF_Score + alpha * Graph_Score
+# Default: 0.25
+rerank_alpha: 0.25
+

@@ -9,7 +9,6 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from synapse.indexer.frontmatter import parse_frontmatter
 from synapse.models import GraphEdge, GraphNode, NoteMetadata
 from synapse.storage.graph_store import SQLiteGraphStore, _normalize_path
 
@@ -443,8 +442,11 @@ class GraphBuilder:
         Returns:
             Tuple of (NoteMetadata, list of ResolvedLink, list of all deduplicated tags).
         """
+        from synapse.indexer.frontmatter import parse_frontmatter
+
         metadata, body = parse_frontmatter(content)
         wikilinks = parse_wikilinks(body)
+
         resolved_links: list[ResolvedLink] = []
 
         for match in wikilinks:

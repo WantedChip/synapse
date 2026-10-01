@@ -146,8 +146,11 @@ class SQLiteGraphStore:
                 weight = 1.0
                 snippet: str | None = None
 
-                if isinstance(item, GraphEdge):
+                if isinstance(item, str):
+                    target_id = item
+                elif isinstance(item, GraphEdge):
                     target_id = item.target_id
+
                     edge_type = item.type
                     weight = item.weight
                     snippet = item.context_snippet

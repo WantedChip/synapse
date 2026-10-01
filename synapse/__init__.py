@@ -7,6 +7,7 @@ from synapse.models import (
     IndexState,
     MarkdownChunk,
     NoteMetadata,
+    Subgraph,
 )
 
 __version__ = "0.1.0"
@@ -20,4 +21,5 @@ __all__ = [
     "GraphNode",
     "GraphEdge",
     "IndexState",
+    "Subgraph",
 ]

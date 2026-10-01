@@ -29,6 +29,7 @@ class SynapseConfig(BaseModel):
     )
     host: str = "127.0.0.1"
     port: int = 8765
+    rerank_alpha: float = 0.25
 
     @field_validator("vault_path", mode="before")
     @classmethod
@@ -154,6 +155,17 @@ def extract_env_config(env_dict: dict[str, str]) -> dict[str, Any]:
     if "SYNAPSE_PORT" in env_dict and env_dict["SYNAPSE_PORT"]:
         config["port"] = env_dict["SYNAPSE_PORT"]
 
+    if "SYNAPSE_RERANK_ALPHA" in env_dict and env_dict["SYNAPSE_RERANK_ALPHA"]:
+        try:
+            config["rerank_alpha"] = float(env_dict["SYNAPSE_RERANK_ALPHA"])
+        except (ValueError, TypeError):
+            pass
+    elif "SYNAPSE_GRAPH_ALPHA" in env_dict and env_dict["SYNAPSE_GRAPH_ALPHA"]:
+        try:
+            config["rerank_alpha"] = float(env_dict["SYNAPSE_GRAPH_ALPHA"])
+        except (ValueError, TypeError):
+            pass
+
     return config
 
 
@@ -182,6 +194,11 @@ def load_yaml_config(yaml_path: Path) -> dict[str, Any]:
             config["model_name"] = val
         elif key in ("db_dir", "database_dir"):
             config["database_dir"] = val
+        elif key in ("rerank_alpha", "graph_alpha", "alpha"):
+            try:
+                config["rerank_alpha"] = float(val)
+            except (ValueError, TypeError):
+                pass
         else:
             config[key] = val
 
