@@ -63,6 +63,7 @@ class GraphNode(BaseModel):
 class GraphEdge(BaseModel):
     """Represents a directed relationship between two nodes in the knowledge graph."""
 
+    id: int | None = None
     source_id: str
     target_id: str
     type: Literal["wikilink", "tag", "hierarchy"] | str = "wikilink"
