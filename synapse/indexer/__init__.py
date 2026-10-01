@@ -16,6 +16,19 @@ from synapse.indexer.frontmatter import (
     normalize_tags,
     parse_frontmatter,
 )
+from synapse.indexer.pipeline import (
+    IndexingPipeline,
+    IndexSummary,
+    Pipeline,
+    compute_file_hash,
+    is_ignored_path,
+)
+from synapse.indexer.watcher import (
+    DebounceQueue,
+    VaultEventHandler,
+    VaultWatcher,
+    Watcher,
+)
 
 __all__ = [
     "MarkdownChunker",
@@ -32,4 +45,13 @@ __all__ = [
     "normalize_links",
     "normalize_aliases",
     "normalize_status",
+    "IndexingPipeline",
+    "Pipeline",
+    "IndexSummary",
+    "compute_file_hash",
+    "is_ignored_path",
+    "DebounceQueue",
+    "VaultEventHandler",
+    "VaultWatcher",
+    "Watcher",
 ]

@@ -31,6 +31,7 @@ dependencies = [
   "uvicorn>=0.29.0",
   "pydantic>=2.7.0",
   "pyyaml>=6.0.1",
+  "watchdog>=4.0.0",
 ]
 
 [project.optional-dependencies]
