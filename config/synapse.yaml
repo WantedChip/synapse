@@ -1,0 +1,27 @@
+# Synapse Configuration Template
+# ==============================
+# Synapse: A Git-Mediated, Multi-Agent Memory Sidecar for Obsidian
+
+# Path to your local Obsidian vault directory (required).
+# You can specify an absolute path, a path with ~ (expanded to user home),
+# or configure via the SYNAPSE_VAULT_PATH environment variable.
+vault_path: ""
+
+# Path to the Synapse local database directory (LanceDB vector store, SQLite graph, worktrees).
+# Default: ~/.synapse
+database_dir: "~/.synapse"
+
+# Local sentence-transformers embedding model.
+# Default: all-MiniLM-L6-v2
+model_name: "all-MiniLM-L6-v2"
+
+# Folders inside the vault to ignore during indexing.
+ignored_folders:
+  - ".git"
+  - ".obsidian"
+  - "trash"
+  - ".trash"
+
+# Server configuration for local HTTP daemon and review UI.
+host: "127.0.0.1"
+port: 8765
