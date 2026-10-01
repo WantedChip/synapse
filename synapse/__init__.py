@@ -9,6 +9,7 @@ from synapse.models import (
     NoteMetadata,
     Subgraph,
 )
+from synapse.server import ServerContext, server
 
 __version__ = "0.1.0"
 
@@ -22,4 +23,6 @@ __all__ = [
     "GraphEdge",
     "IndexState",
     "Subgraph",
+    "ServerContext",
+    "server",
 ]

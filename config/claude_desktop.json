@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "synapse": {
+      "command": "python",
+      "args": [
+        "-m",
+        "synapse.server",
+        "serve",
+        "--transport",
+        "stdio"
+      ],
+      "env": {
+        "SYNAPSE_VAULT_PATH": "/path/to/your/obsidian/vault"
+      }
+    }
+  }
+}
