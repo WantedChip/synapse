@@ -22,6 +22,7 @@ class NoteMetadata(BaseModel):
     confidence: Literal["low", "medium", "high"] | str | None = None
     tags: list[str] = Field(default_factory=list)
     links: list[str] = Field(default_factory=list)
+    aliases: list[str] = Field(default_factory=list)
 
 
 class MarkdownChunk(BaseModel):
