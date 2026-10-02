@@ -4,6 +4,7 @@ from synapse.indexer.chunker import MarkdownChunker, chunk_markdown, count_token
 from synapse.indexer.embedder import (
     Embedder,
     LocalEmbedder,
+    OllamaEmbedder,
     get_optimal_device,
     resolve_cache_folder,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "count_tokens",
     "Embedder",
     "LocalEmbedder",
+    "OllamaEmbedder",
     "get_optimal_device",
     "resolve_cache_folder",
     "parse_frontmatter",

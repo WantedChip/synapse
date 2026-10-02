@@ -158,9 +158,14 @@ class ServerContext:
         self.database_dir: Path = self.config.database_dir.resolve()
         self.database_dir.mkdir(parents=True, exist_ok=True)
 
-        self.embedder: LocalEmbedder = embedder or LocalEmbedder(model_name=self.config.model_name)
+        self.embedder: LocalEmbedder = embedder or LocalEmbedder(
+            model_name=self.config.model_name,
+            embedding_provider=self.config.embedding_provider,
+            ollama_base_url=self.config.ollama_base_url,
+        )
         self.vector_store: LanceVectorStore = vector_store or LanceVectorStore(
-            database_dir=self.database_dir
+            database_dir=self.database_dir,
+            dimension=self.embedder.dimension,
         )
         self.graph_store: SQLiteGraphStore = graph_store or SQLiteGraphStore(
             database_dir=self.database_dir

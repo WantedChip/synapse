@@ -8,7 +8,14 @@ from synapse.audit import (
     DecayScanner,
     OrphanNote,
     StaleDraft,
+    SummarizerReport,
+    SynthesisDraft,
+    UnsummarizedNote,
+    VaultSummarizer,
+    find_unsummarized_notes,
     format_decay_report,
+    generate_synthesis,
+    run_summary_task,
     scan_decay,
 )
 from synapse.cli import (
@@ -25,6 +32,13 @@ from synapse.cli import (
     run_ui,
 )
 from synapse.config import SynapseConfig, load_config
+from synapse.indexer import Embedder, LocalEmbedder, OllamaEmbedder
+from synapse.integrations import (
+    OllamaClient,
+    OllamaConnectionError,
+    OllamaError,
+    OllamaResponseError,
+)
 from synapse.ledger import (
     ContextSummarizer,
     LedgerEvent,
@@ -142,6 +156,20 @@ __all__ = [
     "StaleDraft",
     "format_decay_report",
     "scan_decay",
+    "SummarizerReport",
+    "SynthesisDraft",
+    "UnsummarizedNote",
+    "VaultSummarizer",
+    "find_unsummarized_notes",
+    "generate_synthesis",
+    "run_summary_task",
+    "OllamaClient",
+    "OllamaError",
+    "OllamaConnectionError",
+    "OllamaResponseError",
+    "Embedder",
+    "LocalEmbedder",
+    "OllamaEmbedder",
     "build_parser",
     "main",
     "parse_args",

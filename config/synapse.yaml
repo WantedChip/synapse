@@ -11,9 +11,17 @@ vault_path: ""
 # Default: ~/.synapse
 database_dir: "~/.synapse"
 
-# Local sentence-transformers embedding model.
+# Embedding provider: "sentence-transformers" (default) or "ollama"
+# Default: sentence-transformers
+embedding_provider: "sentence-transformers"
+
+# Local embedding model name (e.g. all-MiniLM-L6-v2 for sentence-transformers, nomic-embed-text for Ollama).
 # Default: all-MiniLM-L6-v2
 model_name: "all-MiniLM-L6-v2"
+
+# Ollama daemon base URL (used when embedding_provider is 'ollama' or for background note summarization).
+# Default: http://localhost:11434
+ollama_base_url: "http://localhost:11434"
 
 # Folders inside the vault to ignore during indexing.
 ignored_folders:

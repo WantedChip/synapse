@@ -1,4 +1,4 @@
-"""Local embedding generator using sentence-transformers with hardware acceleration fallback."""
+"""Embedding generator supporting local sentence-transformers and Ollama with graceful fallback."""
 
 from __future__ import annotations
 
@@ -7,6 +7,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from synapse.integrations.ollama import (
+    DEFAULT_EMBED_MODEL,
+    DEFAULT_OLLAMA_BASE_URL,
+    OllamaClient,
+    OllamaError,
+)
 from synapse.models import MarkdownChunk
 
 if TYPE_CHECKING:
@@ -16,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL_NAME = "all-MiniLM-L6-v2"
 DEFAULT_EMBEDDING_DIM = 384
+DEFAULT_OLLAMA_DIM = 768
 
 
 def get_optimal_device() -> str:
@@ -52,10 +59,12 @@ def resolve_cache_folder(cache_folder: str | Path | None = None) -> Path | None:
 
 class LocalEmbedder:
     """
-    Sentence-transformers embedding engine with local weight caching and device fallback.
+    Multi-provider embedding engine supporting local sentence-transformers and Ollama.
 
-    Supports dependency injection via a custom callable (`embed_fn`) for rapid,
-    offline testing without requiring internet access or model weight downloads.
+    Features:
+    - Provider selection via `embedding_provider` ("sentence-transformers" vs "ollama").
+    - Automatic graceful failover to sentence-transformers if Ollama is unreachable.
+    - Custom dependency injection via `embed_fn` for fast unit and integration tests.
     """
 
     def __init__(
@@ -63,17 +72,44 @@ class LocalEmbedder:
         model_name: str = DEFAULT_MODEL_NAME,
         cache_folder: str | Path | None = None,
         device: str | None = None,
-        dimension: int = DEFAULT_EMBEDDING_DIM,
+        dimension: int | None = None,
         normalize_embeddings: bool = True,
         embed_fn: Callable[[list[str]], list[list[float]]] | None = None,
+        embedding_provider: str = "sentence-transformers",
+        ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
+        ollama_client: OllamaClient | None = None,
+        fallback_to_local: bool = True,
     ) -> None:
-        self.model_name = model_name
+        self.embedding_provider = embedding_provider.lower().strip()
+        self.active_provider = self.embedding_provider
+        self.ollama_base_url = ollama_base_url
+        self.fallback_to_local = fallback_to_local
         self.cache_folder = resolve_cache_folder(cache_folder)
         self.device = device if device is not None else get_optimal_device()
-        self.dimension = dimension
         self.normalize_embeddings = normalize_embeddings
         self._embed_fn = embed_fn
         self._model: SentenceTransformer | None = None
+
+        # Setup Ollama client if provider is ollama
+        if self.embedding_provider in ("ollama", "local-ollama"):
+            self.ollama_model = (
+                model_name if model_name != DEFAULT_MODEL_NAME else DEFAULT_EMBED_MODEL
+            )
+            self.model_name = self.ollama_model
+            self.dimension = dimension or DEFAULT_OLLAMA_DIM
+            self.ollama_client: OllamaClient | None = (
+                ollama_client
+                if ollama_client is not None
+                else OllamaClient(
+                    base_url=self.ollama_base_url,
+                    default_model=self.ollama_model,
+                )
+            )
+        else:
+            self.model_name = model_name
+            self.dimension = dimension or DEFAULT_EMBEDDING_DIM
+            self.ollama_client = ollama_client
+            self.ollama_model = DEFAULT_EMBED_MODEL
 
     @property
     def model(self) -> SentenceTransformer | None:
@@ -84,13 +120,20 @@ class LocalEmbedder:
             from sentence_transformers import SentenceTransformer
 
             cache_dir_str = str(self.cache_folder) if self.cache_folder else None
+            # If falling back from Ollama, use sentence-transformers default model
+            st_model_name = (
+                self.model_name
+                if self.active_provider == "sentence-transformers"
+                and self.model_name != DEFAULT_EMBED_MODEL
+                else DEFAULT_MODEL_NAME
+            )
             logger.info(
                 "Loading SentenceTransformer model %s on device %s",
-                self.model_name,
+                st_model_name,
                 self.device,
             )
             self._model = SentenceTransformer(
-                self.model_name,
+                st_model_name,
                 device=self.device,
                 cache_folder=cache_dir_str,
             )
@@ -101,6 +144,23 @@ class LocalEmbedder:
             except Exception:
                 pass
         return self._model
+
+    def _ensure_active_provider(self) -> str:
+        """Verify Ollama reachability if configured, switching to local if unavailable."""
+        if self.active_provider in ("ollama", "local-ollama") and self._embed_fn is None:
+            if self.ollama_client is None or not self.ollama_client.is_available():
+                if self.fallback_to_local:
+                    logger.warning(
+                        "Ollama at %s unavailable. Failing over to sentence-transformers.",
+                        self.ollama_base_url,
+                    )
+                    self.active_provider = "sentence-transformers"
+                    self.dimension = DEFAULT_EMBEDDING_DIM
+                else:
+                    raise OllamaError(
+                        f"Ollama provider requested but {self.ollama_base_url} is unreachable."
+                    )
+        return self.active_provider
 
     def embed_batch(
         self,
@@ -127,11 +187,35 @@ class LocalEmbedder:
                 self.dimension = len(results[0])
             return results
 
+        provider = self._ensure_active_provider()
+
+        if provider in ("ollama", "local-ollama") and self.ollama_client is not None:
+            try:
+                embeddings = self.ollama_client.embed_batch(
+                    texts=texts,
+                    model=self.ollama_model,
+                    batch_size=batch_size,
+                )
+                if embeddings and len(embeddings[0]) != self.dimension:
+                    self.dimension = len(embeddings[0])
+                return embeddings
+            except Exception as e:
+                if self.fallback_to_local:
+                    logger.warning(
+                        "Ollama embedding request failed (%s). Failing over to local model.",
+                        e,
+                    )
+                    self.active_provider = "sentence-transformers"
+                    self.dimension = DEFAULT_EMBEDDING_DIM
+                else:
+                    raise
+
+        # sentence-transformers execution path
         model = self.model
         if model is None:
             raise RuntimeError("Embedder model is not initialized and no embed_fn was provided.")
 
-        embeddings: Any = model.encode(
+        embeddings_any: Any = model.encode(
             texts,
             batch_size=batch_size,
             show_progress_bar=False,
@@ -139,7 +223,10 @@ class LocalEmbedder:
             convert_to_numpy=True,
         )
 
-        return [list(map(float, vec)) for vec in embeddings]
+        results = [list(map(float, vec)) for vec in embeddings_any]
+        if results and len(results[0]) != self.dimension:
+            self.dimension = len(results[0])
+        return results
 
     def embed_query(self, query: str) -> list[float]:
         """
@@ -182,6 +269,27 @@ class LocalEmbedder:
             chunk.embedding = emb
 
         return chunks
+
+
+class OllamaEmbedder(LocalEmbedder):
+    """Convenience embedder subclass defaulting to Ollama provider."""
+
+    def __init__(
+        self,
+        model_name: str = DEFAULT_EMBED_MODEL,
+        base_url: str = DEFAULT_OLLAMA_BASE_URL,
+        dimension: int = DEFAULT_OLLAMA_DIM,
+        client: OllamaClient | None = None,
+        fallback_to_local: bool = True,
+    ) -> None:
+        super().__init__(
+            model_name=model_name,
+            dimension=dimension,
+            embedding_provider="ollama",
+            ollama_base_url=base_url,
+            ollama_client=client,
+            fallback_to_local=fallback_to_local,
+        )
 
 
 Embedder = LocalEmbedder

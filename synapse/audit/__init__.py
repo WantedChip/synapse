@@ -1,4 +1,4 @@
-"""Audit, health check, and decay scanning subsystem for Synapse."""
+"""Audit, health check, decay scanning, and background synthesis subsystem for Synapse."""
 
 from synapse.audit.decay import (
     AbandonedBranch,
@@ -11,6 +11,15 @@ from synapse.audit.decay import (
     format_decay_report,
     scan_decay,
 )
+from synapse.audit.summarizer import (
+    SummarizerReport,
+    SynthesisDraft,
+    UnsummarizedNote,
+    VaultSummarizer,
+    find_unsummarized_notes,
+    generate_synthesis,
+    run_summary_task,
+)
 
 __all__ = [
     "AbandonedBranch",
@@ -20,6 +29,13 @@ __all__ = [
     "DecayScanner",
     "OrphanNote",
     "StaleDraft",
+    "SummarizerReport",
+    "SynthesisDraft",
+    "UnsummarizedNote",
+    "VaultSummarizer",
+    "find_unsummarized_notes",
     "format_decay_report",
+    "generate_synthesis",
+    "run_summary_task",
     "scan_decay",
 ]

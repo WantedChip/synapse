@@ -30,6 +30,8 @@ class SynapseConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8765
     rerank_alpha: float = 0.25
+    embedding_provider: str = "sentence-transformers"
+    ollama_base_url: str = "http://localhost:11434"
 
     @field_validator("vault_path", mode="before")
     @classmethod
@@ -166,6 +168,14 @@ def extract_env_config(env_dict: dict[str, str]) -> dict[str, Any]:
         except (ValueError, TypeError):
             pass
 
+    if "SYNAPSE_EMBEDDING_PROVIDER" in env_dict and env_dict["SYNAPSE_EMBEDDING_PROVIDER"]:
+        config["embedding_provider"] = env_dict["SYNAPSE_EMBEDDING_PROVIDER"]
+
+    if "SYNAPSE_OLLAMA_BASE_URL" in env_dict and env_dict["SYNAPSE_OLLAMA_BASE_URL"]:
+        config["ollama_base_url"] = env_dict["SYNAPSE_OLLAMA_BASE_URL"]
+    elif "SYNAPSE_OLLAMA_URL" in env_dict and env_dict["SYNAPSE_OLLAMA_URL"]:
+        config["ollama_base_url"] = env_dict["SYNAPSE_OLLAMA_URL"]
+
     return config
 
 
@@ -199,6 +209,15 @@ def load_yaml_config(yaml_path: Path) -> dict[str, Any]:
                 config["rerank_alpha"] = float(val)
             except (ValueError, TypeError):
                 pass
+        elif key in ("embedding_provider", "provider"):
+            config["embedding_provider"] = val
+        elif key in ("ollama_base_url", "ollama_url"):
+            config["ollama_base_url"] = val
+        elif key == "ollama" and isinstance(val, dict):
+            if "base_url" in val:
+                config["ollama_base_url"] = val["base_url"]
+            if "model" in val:
+                config["model_name"] = val["model"]
         else:
             config[key] = val
 
