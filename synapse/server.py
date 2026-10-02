@@ -42,6 +42,7 @@ from synapse.config import SynapseConfig, load_config
 from synapse.indexer.embedder import LocalEmbedder
 from synapse.indexer.pipeline import IndexingPipeline
 from synapse.indexer.watcher import VaultWatcher
+from synapse.ledger import LedgerManager
 from synapse.retrieval.bm25 import BM25Index
 from synapse.storage.graph_store import SQLiteGraphStore
 from synapse.storage.vector import LanceVectorStore
@@ -119,6 +120,7 @@ class ServerContext:
         pipeline: IndexingPipeline | None = None,
         watcher: VaultWatcher | None = None,
         git_manager: GitWorktreeManager | None = None,
+        ledger: LedgerManager | None = None,
         mcp_server: MCPServer | None = None,
         **extra_config: Any,
     ) -> None:
@@ -137,6 +139,7 @@ class ServerContext:
             pipeline: Injected IndexingPipeline instance.
             watcher: Injected VaultWatcher instance.
             git_manager: Injected GitWorktreeManager instance.
+            ledger: Injected LedgerManager instance.
             mcp_server: Injected MCPServer instance.
             extra_config: Additional configuration overrides passed to load_config.
         """
@@ -180,6 +183,11 @@ class ServerContext:
                 self.git_manager = GitWorktreeManager(vault_path=self.vault_path)
             except VaultNotGitRepositoryError:
                 self.git_manager = None
+
+        # Append-only session ledger
+        self.ledger: LedgerManager = ledger or LedgerManager(
+            file_path=self.database_dir / "ledger.jsonl"
+        )
 
         self._lock = threading.RLock()
         self.is_running: bool = False

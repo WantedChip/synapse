@@ -1,6 +1,7 @@
 """Synapse: A Git-Mediated, Multi-Agent Memory Sidecar for Obsidian."""
 
 from synapse.config import SynapseConfig, load_config
+from synapse.ledger import LedgerEvent, LedgerManager
 from synapse.models import (
     GraphEdge,
     GraphNode,
@@ -89,4 +90,6 @@ __all__ = [
     "EditProposer",
     "PathTraversalError",
     "NoteNotFoundError",
+    "LedgerEvent",
+    "LedgerManager",
 ]
