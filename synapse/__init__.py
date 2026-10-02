@@ -12,10 +12,14 @@ from synapse.models import (
 from synapse.server import ServerContext, server
 from synapse.tools import get_graph_context, get_note, register_read_tools, search_vault
 from synapse.write import (
+    AgentNoteFrontmatter,
     GitManager,
     GitWorktreeManager,
     VaultNotGitRepositoryError,
     WorktreeError,
+    format_agent_note,
+    generate_note_id,
+    merge_existing_frontmatter,
 )
 
 __version__ = "0.1.0"
@@ -40,4 +44,8 @@ __all__ = [
     "GitWorktreeManager",
     "VaultNotGitRepositoryError",
     "WorktreeError",
+    "AgentNoteFrontmatter",
+    "generate_note_id",
+    "format_agent_note",
+    "merge_existing_frontmatter",
 ]
