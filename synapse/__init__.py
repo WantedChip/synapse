@@ -28,6 +28,7 @@ from synapse.tools import (
     search_vault,
     session_log,
 )
+from synapse.ui_server import create_ui_app, run_ui_server
 from synapse.write import (
     AgentNoteFrontmatter,
     AmbiguousMatchError,
@@ -68,6 +69,8 @@ __all__ = [
     "Subgraph",
     "ServerContext",
     "server",
+    "create_ui_app",
+    "run_ui_server",
     "get_graph_context",
     "get_note",
     "list_pending",
