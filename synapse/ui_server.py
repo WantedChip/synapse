@@ -1061,18 +1061,17 @@ def _ensure_static_assets(ui_dir: Path) -> None:
 
     js_dir = ui_dir / "js"
     js_dir.mkdir(parents=True, exist_ok=True)
-    diff_js = js_dir / "diff.js"
-    if not diff_js.exists():
-        diff_js.write_text(
-            'console.log("Synapse Diff Viewer initialized.");\n',
-            encoding="utf-8",
-        )
-    app_js = js_dir / "app.js"
-    if not app_js.exists():
-        app_js.write_text(
-            'console.log("Synapse Cockpit initialized.");\n',
-            encoding="utf-8",
-        )
+    for script_name, log_name in [
+        ("diff.js", "Synapse Diff Viewer initialized."),
+        ("conflict.js", "Synapse Conflict Resolver initialized."),
+        ("graph.js", "Synapse Graph Explorer initialized."),
+        ("ledger.js", "Synapse Session Ledger initialized."),
+        ("playground.js", "Synapse Retrieval Playground initialized."),
+        ("app.js", "Synapse Cockpit initialized."),
+    ]:
+        js_file = js_dir / script_name
+        if not js_file.exists():
+            js_file.write_text(f'console.log("{log_name}");\n', encoding="utf-8")
 
     headers_file = ui_dir / "_headers"
     if not headers_file.exists():

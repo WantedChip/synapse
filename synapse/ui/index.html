@@ -82,13 +82,19 @@
             <span class="panel-title">Audit Timeline</span>
             <span class="badge-tag">JSONL Log</span>
           </div>
+          <div class="ledger-filter-bar" id="ledger-filter-bar" role="group" aria-label="Filter events by agent">
+            <button type="button" class="filter-pill active" data-agent="all" aria-pressed="true">All Agents</button>
+            <button type="button" class="filter-pill" data-agent="claude-code" aria-pressed="false">claude-code</button>
+            <button type="button" class="filter-pill" data-agent="codex" aria-pressed="false">codex</button>
+            <button type="button" class="filter-pill" data-agent="local-ollama" aria-pressed="false">local-ollama</button>
+          </div>
           <div class="ledger-timeline" id="ledger-timeline" role="feed" aria-busy="false">
             <div class="empty-state" id="ledger-empty">
               <div class="empty-state-title">Ledger Synchronized</div>
               <div class="empty-state-desc">Tool and merge audit events will appear here in real-time.</div>
             </div>
           </div>
-          <div style="padding: var(--space-3); border-top: 1px solid var(--border-hairline);">
+          <div class="ledger-actions-bar" style="padding: var(--space-3); border-top: 1px solid var(--border-hairline);">
             <button class="btn btn-secondary btn-full" id="btn-copy-context" title="Copy LLM context brief to eliminate agent cold-start">
               Copy Context Brief
             </button>
@@ -168,92 +174,142 @@
         </div>
       </section>
 
-      <!-- Right Rail (320px): Note Metadata Inspector, Wikilinks & Topological Graph -->
-      <aside class="rail rail-right" id="rail-right" aria-label="Note Metadata and Knowledge Topology">
-        <!-- Section 1: Note Metadata Inspector -->
-        <section class="inspector-section" id="note-inspector">
-          <div class="section-header">
-            <h2 class="section-title">Note Inspector</h2>
-          </div>
-          <div class="metadata-grid" id="metadata-fields">
-            <div class="meta-row">
-              <span class="meta-key">ID</span>
-              <span class="meta-val" id="meta-note-id">—</span>
-            </div>
-            <div class="meta-row">
-              <span class="meta-key">Status</span>
-              <span class="meta-val" id="meta-note-status">—</span>
-            </div>
-            <div class="meta-row">
-              <span class="meta-key">Source Agent</span>
-              <span class="meta-val" id="meta-source-agent">—</span>
-            </div>
-            <div class="meta-row">
-              <span class="meta-key">Confidence</span>
-              <span class="meta-val" id="meta-confidence">—</span>
-            </div>
-            <div class="meta-row">
-              <span class="meta-key">Tags</span>
-              <span class="meta-val" id="meta-note-tags">—</span>
-            </div>
-            <div class="meta-row meta-summary-row" id="meta-summary-row">
-              <span class="meta-key">Summary</span>
-              <span class="meta-val meta-val-summary" id="meta-note-summary">—</span>
-            </div>
-          </div>
-        </section>
+      <!-- Right Rail (320px): Note Metadata Inspector, Wikilinks & Topological Graph / Retrieval Playground -->
+      <aside class="rail rail-right" id="rail-right" aria-label="Note Metadata, Knowledge Topology and Retrieval Playground">
+        <nav class="rail-tabs" role="tablist" aria-label="Inspector Views">
+          <button role="tab" id="tab-graph" aria-selected="true" aria-controls="panel-graph" class="rail-tab active">
+            Topology &amp; Inspector
+          </button>
+          <button role="tab" id="tab-playground" aria-selected="false" aria-controls="panel-playground" class="rail-tab">
+            Retrieval Playground
+          </button>
+        </nav>
 
-        <!-- Section 2: Wikilink Backlinks Tray -->
-        <section class="inspector-section" id="backlinks-tray">
-          <div class="section-header">
-            <h2 class="section-title">Wikilink Backlinks</h2>
-            <span class="counter-badge" id="backlinks-count">0</span>
-          </div>
-          <ul class="backlinks-list" id="backlinks-list" aria-label="Connected Wikilinks">
-            <li class="empty-state-desc" style="padding: var(--space-2) 0;">No incoming or outgoing links found.</li>
-          </ul>
-        </section>
+        <!-- Panel 1: Topology & Inspector -->
+        <div id="panel-graph" role="tabpanel" aria-labelledby="tab-graph" class="rail-panel">
+          <!-- Section 1: Note Metadata Inspector -->
+          <section class="inspector-section" id="note-inspector">
+            <div class="section-header">
+              <h2 class="section-title">Note Inspector</h2>
+            </div>
+            <div class="metadata-grid" id="metadata-fields">
+              <div class="meta-row">
+                <span class="meta-key">ID</span>
+                <span class="meta-val" id="meta-note-id">—</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-key">Status</span>
+                <span class="meta-val" id="meta-note-status">—</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-key">Source Agent</span>
+                <span class="meta-val" id="meta-source-agent">—</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-key">Confidence</span>
+                <span class="meta-val" id="meta-confidence">—</span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-key">Tags</span>
+                <span class="meta-val" id="meta-note-tags">—</span>
+              </div>
+              <div class="meta-row meta-summary-row" id="meta-summary-row">
+                <span class="meta-key">Summary</span>
+                <span class="meta-val meta-val-summary" id="meta-note-summary">—</span>
+              </div>
+            </div>
+          </section>
 
-        <!-- Section 3: Topological Graph Canvas -->
-        <section class="inspector-section graph-section" id="graph-panel">
-          <div class="section-header">
-            <h2 class="section-title">Topological Graph</h2>
-            <span class="badge-tag" id="graph-legend">2-hop neighborhood</span>
-          </div>
-          <div class="graph-viewport" id="graph-viewport">
-            <canvas id="graph-canvas" width="288" height="240" aria-label="Interactive Wikilink Knowledge Graph"></canvas>
-            <div class="graph-empty-badge hidden" id="graph-empty-badge">
-              Isolated note — propose wikilinks with <code>capture_thought</code>
+          <!-- Section 2: Wikilink Backlinks Tray -->
+          <section class="inspector-section" id="backlinks-tray">
+            <div class="section-header">
+              <h2 class="section-title">Wikilink Backlinks</h2>
+              <span class="counter-badge" id="backlinks-count">0</span>
             </div>
-            <div class="graph-overlay-hint">Drag to pin • Click to inspect • Double-click to center</div>
-          </div>
-        </section>
+            <ul class="backlinks-list" id="backlinks-list" aria-label="Connected Wikilinks">
+              <li class="empty-state-desc" style="padding: var(--space-2) 0;">No incoming or outgoing links found.</li>
+            </ul>
+          </section>
 
-        <!-- Section 4: Retrieval Playground Breakdown -->
-        <section class="inspector-section" id="retrieval-playground">
-          <div class="section-header">
-            <h2 class="section-title">Retrieval Breakdown</h2>
-            <span class="badge-tag">RRF Composite</span>
+          <!-- Section 3: Topological Graph Canvas -->
+          <section class="inspector-section graph-section" id="graph-panel">
+            <div class="section-header">
+              <h2 class="section-title">Topological Graph</h2>
+              <span class="badge-tag" id="graph-legend">2-hop neighborhood</span>
+            </div>
+            <div class="graph-viewport" id="graph-viewport">
+              <canvas id="graph-canvas" width="288" height="240" aria-label="Interactive Wikilink Knowledge Graph"></canvas>
+              <div class="graph-empty-badge hidden" id="graph-empty-badge">
+                Isolated note — propose wikilinks with <code>capture_thought</code>
+              </div>
+              <div class="graph-overlay-hint">Drag to pin • Click to inspect • Double-click to center</div>
+            </div>
+          </section>
+
+          <!-- Section 4: Retrieval Playground Breakdown -->
+          <section class="inspector-section" id="retrieval-playground">
+            <div class="section-header">
+              <h2 class="section-title">Retrieval Breakdown</h2>
+              <span class="badge-tag">RRF Composite</span>
+            </div>
+            <div class="retrieval-scores" id="retrieval-scores">
+              <div class="score-row">
+                <span class="score-label">Vector RRF</span>
+                <span class="score-val" id="score-vector">—</span>
+              </div>
+              <div class="score-row">
+                <span class="score-label">BM25 Lexical</span>
+                <span class="score-val" id="score-bm25">—</span>
+              </div>
+              <div class="score-row">
+                <span class="score-label">Graph Boost</span>
+                <span class="score-val" id="score-graph">—</span>
+              </div>
+              <div class="score-row total">
+                <span class="score-label">Composite Score</span>
+                <span class="score-val" id="score-composite">—</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Panel 2: Retrieval Playground -->
+        <div id="panel-playground" role="tabpanel" aria-labelledby="tab-playground" class="rail-panel hidden">
+          <div class="panel-header">
+            <span class="panel-title">Retrieval Diagnostics</span>
+            <span class="badge-tag">Hybrid RRF</span>
           </div>
-          <div class="retrieval-scores" id="retrieval-scores">
-            <div class="score-row">
-              <span class="score-label">Vector RRF</span>
-              <span class="score-val" id="score-vector">—</span>
+          <div class="playground-container" id="playground-container">
+            <div class="playground-search-bar">
+              <div class="playground-input-wrap">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="text" class="playground-input" id="playground-search-input" placeholder="Type query to test hybrid RRF..." autocomplete="off" />
+                <button type="button" class="btn-clear-search hidden" id="playground-clear-btn" aria-label="Clear query">&times;</button>
+              </div>
+              <div class="playground-controls">
+                <label for="playground-top-k" class="control-label">Top K:</label>
+                <select id="playground-top-k" class="playground-select">
+                  <option value="5">5</option>
+                  <option value="10" selected>10</option>
+                  <option value="20">20</option>
+                </select>
+              </div>
             </div>
-            <div class="score-row">
-              <span class="score-label">BM25 Lexical</span>
-              <span class="score-val" id="score-bm25">—</span>
+            <div class="playground-results-header">
+              <span class="results-count" id="playground-results-count">0 results</span>
+              <span class="results-timing" id="playground-timing"></span>
             </div>
-            <div class="score-row">
-              <span class="score-label">Graph Boost</span>
-              <span class="score-val" id="score-graph">—</span>
-            </div>
-            <div class="score-row total">
-              <span class="score-label">Composite Score</span>
-              <span class="score-val" id="score-composite">—</span>
+            <div class="playground-results" id="playground-results" role="feed" aria-busy="false">
+              <div class="empty-state" id="playground-empty">
+                <div class="empty-state-title">Retrieval Diagnostics</div>
+                <div class="empty-state-desc">Enter a search query to test hybrid RRF ranking, vector similarity, BM25 scores, and graph boosts.</div>
+              </div>
             </div>
           </div>
-        </section>
+        </div>
       </aside>
     </main>
 
@@ -344,6 +400,8 @@
   <script src="/js/diff.js"></script>
   <script src="/js/conflict.js"></script>
   <script src="/js/graph.js"></script>
+  <script src="/js/ledger.js"></script>
+  <script src="/js/playground.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>

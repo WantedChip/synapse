@@ -14,6 +14,7 @@
     selectedBranch: null,
     activeDiff: null,
     activeTab: 'pending',
+    inspectorTab: 'graph',
     paletteOpen: false,
     rejectModalOpen: false,
     diffMode: localStorage.getItem('synapse_diff_mode') || 'split',
@@ -31,6 +32,11 @@
     tabLedger: document.getElementById('tab-ledger'),
     panelPending: document.getElementById('panel-pending'),
     panelLedger: document.getElementById('panel-ledger'),
+    tabGraph: document.getElementById('tab-graph'),
+    tabPlayground: document.getElementById('tab-playground'),
+    panelGraph: document.getElementById('panel-graph'),
+    panelPlayground: document.getElementById('panel-playground'),
+    btnCopyContext: document.getElementById('btn-copy-context'),
     pendingCounter: document.getElementById('pending-counter'),
     pendingQueue: document.getElementById('pending-queue'),
     pendingEmpty: document.getElementById('pending-empty'),
@@ -137,6 +143,41 @@
       if (el.panelLedger) el.panelLedger.classList.remove('hidden');
       if (el.panelPending) el.panelPending.classList.add('hidden');
       fetchLedger();
+    }
+  }
+
+  /**
+   * Inspector Tab switching: Topology & Inspector vs Retrieval Playground.
+   */
+  function switchInspectorTab(tab) {
+    state.inspectorTab = tab;
+    if (tab === 'graph') {
+      if (el.tabGraph) {
+        el.tabGraph.classList.add('active');
+        el.tabGraph.setAttribute('aria-selected', 'true');
+      }
+      if (el.tabPlayground) {
+        el.tabPlayground.classList.remove('active');
+        el.tabPlayground.setAttribute('aria-selected', 'false');
+      }
+      if (el.panelGraph) el.panelGraph.classList.remove('hidden');
+      if (el.panelPlayground) el.panelPlayground.classList.add('hidden');
+    } else {
+      if (el.tabPlayground) {
+        el.tabPlayground.classList.add('active');
+        el.tabPlayground.setAttribute('aria-selected', 'true');
+      }
+      if (el.tabGraph) {
+        el.tabGraph.classList.remove('active');
+        el.tabGraph.setAttribute('aria-selected', 'false');
+      }
+      if (el.panelPlayground) el.panelPlayground.classList.remove('hidden');
+      if (el.panelGraph) el.panelGraph.classList.add('hidden');
+
+      const playgroundInput = document.getElementById('playground-search-input');
+      if (playgroundInput) {
+        playgroundInput.focus();
+      }
     }
   }
 
@@ -880,12 +921,16 @@
    * Fetch Session Ledger for the Ledger Tab.
    */
   async function fetchLedger() {
+    if (window.LedgerTimeline && typeof window.LedgerTimeline.fetchEvents === 'function') {
+      await window.LedgerTimeline.fetchEvents();
+      return;
+    }
     if (!el.panelLedger) return;
     try {
       const res = await fetch('/api/ledger?limit=30');
       if (!res.ok) return;
       const data = await res.json();
-      const events = data.events || [];
+      const events = Array.isArray(data) ? data : (data.events || []);
       const container = document.getElementById('ledger-timeline');
       if (!container) return;
 
@@ -954,6 +999,10 @@
     // Tab switching
     if (el.tabPending) el.tabPending.addEventListener('click', () => switchTab('pending'));
     if (el.tabLedger) el.tabLedger.addEventListener('click', () => switchTab('ledger'));
+
+    // Inspector Tabs (Topology vs Retrieval Playground)
+    if (el.tabGraph) el.tabGraph.addEventListener('click', () => switchInspectorTab('graph'));
+    if (el.tabPlayground) el.tabPlayground.addEventListener('click', () => switchInspectorTab('playground'));
 
     // Merge and Reject buttons
     if (el.btnMerge) el.btnMerge.addEventListener('click', executeMerge);
@@ -1131,6 +1180,22 @@
       });
     }
 
+    if (window.LedgerTimeline && window.LedgerTimeline.init) {
+      window.LedgerTimeline.init({
+        container: document.getElementById('ledger-timeline'),
+        filterContainer: document.getElementById('ledger-filter-bar'),
+        copyBtn: el.btnCopyContext,
+      });
+    }
+
+    if (window.RetrievalPlayground && window.RetrievalPlayground.init) {
+      window.RetrievalPlayground.init({
+        input: document.getElementById('playground-search-input'),
+        clearBtn: document.getElementById('playground-clear-btn'),
+        topKSelect: document.getElementById('playground-top-k'),
+      });
+    }
+
     await fetchServerStatus();
     await fetchPendingBranches();
     console.log('Synapse Review Cockpit client router initialized.');
@@ -1143,6 +1208,8 @@
   window.__synapse_selectBranch = selectBranch;
   window.__synapse_setDiffMode = setDiffMode;
   window.__synapse_executeUndo = executeUndo;
+  window.__synapse_switchTab = switchTab;
+  window.__synapse_switchInspectorTab = switchInspectorTab;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

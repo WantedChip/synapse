@@ -14,7 +14,7 @@ import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from synapse.ledger.session_log import DEFAULT_LEDGER_PATH, LedgerEvent, LedgerManager
 from synapse.write.git_manager import normalize_branch_component
@@ -495,4 +495,27 @@ def generate_context_brief(
         max_staged_changes=max_staged_changes,
         max_active_branches=max_active_branches,
         now=now,
+    )
+
+
+def build_context_brief(
+    ledger_manager: LedgerManager | Path | str | None = None,
+    git_manager: GitWorktreeManager | None = None,
+    agent_id: str | None = None,
+    session_id: str | None = None,
+    window_hours: int = 24,
+    max_events: int = 30,
+    ledger: LedgerManager | Path | str | None = None,
+    token_budget: int = MAX_TOKEN_BUDGET,
+    **kwargs: Any,
+) -> str:
+    """Convenience helper to generate context brief directly from ledger manager or path."""
+    effective_ledger = ledger if ledger is not None else ledger_manager
+    summarizer = ContextSummarizer(ledger=effective_ledger, git_manager=git_manager)
+    return summarizer.generate_brief(
+        agent_id=agent_id,
+        session_id=session_id,
+        window_hours=window_hours,
+        max_events=max_events,
+        **kwargs,
     )
