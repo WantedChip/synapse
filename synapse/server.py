@@ -521,208 +521,24 @@ def run_server(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build command-line interface argument parser for Synapse MCP server."""
-    parser = argparse.ArgumentParser(
-        prog="synapse",
-        description="Synapse: Git-Mediated Multi-Agent Memory Sidecar for Obsidian",
-    )
-    subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
+    """Build unified command-line interface argument parser for Synapse."""
+    from synapse.cli import build_parser as _build_parser
 
-    # 'serve' subcommand
-    serve_parser = subparsers.add_parser("serve", help="Run the Synapse MCP server")
-    serve_parser.add_argument(
-        "--transport",
-        choices=["stdio", "sse"],
-        default="stdio",
-        help="MCP communication transport (default: stdio)",
-    )
-    serve_parser.add_argument(
-        "--vault-path",
-        type=str,
-        default=None,
-        help="Path to Obsidian vault directory",
-    )
-    serve_parser.add_argument(
-        "--config",
-        dest="config_path",
-        type=str,
-        default=None,
-        help="Path to synapse.yaml configuration file",
-    )
-    serve_parser.add_argument(
-        "--database-dir",
-        "--db-dir",
-        dest="database_dir",
-        type=str,
-        default=None,
-        help="Path to local database storage directory (default: ~/.synapse)",
-    )
-    serve_parser.add_argument(
-        "--host",
-        type=str,
-        default=None,
-        help="Host address for SSE transport (default: 127.0.0.1)",
-    )
-    serve_parser.add_argument(
-        "--port",
-        type=int,
-        default=None,
-        help="Port number for SSE transport (default: 8765)",
-    )
-    serve_parser.add_argument(
-        "--watch",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Enable or disable real-time vault filesystem watcher (default: --watch)",
-    )
-    serve_parser.add_argument(
-        "--reindex",
-        action="store_true",
-        default=False,
-        help="Force full reindexing of all notes on startup",
-    )
-    serve_parser.add_argument(
-        "--log-file",
-        type=str,
-        default=None,
-        help="Path to application log file (default: ~/.synapse/synapse.log)",
-    )
-    serve_parser.add_argument(
-        "--log-level",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
-        default="INFO",
-        help="Logging verbosity level (default: INFO)",
-    )
-
-    # 'ui' subcommand
-    ui_parser = subparsers.add_parser("ui", help="Run the Synapse Web Cockpit and HTTP daemon")
-    ui_parser.add_argument(
-        "--host",
-        type=str,
-        default="127.0.0.1",
-        help="Host address for HTTP daemon (default: 127.0.0.1)",
-    )
-    ui_parser.add_argument(
-        "--port",
-        type=int,
-        default=8765,
-        help="Port number for HTTP daemon (default: 8765)",
-    )
-    ui_parser.add_argument(
-        "--vault-path",
-        type=str,
-        default=None,
-        help="Path to Obsidian vault directory",
-    )
-    ui_parser.add_argument(
-        "--config",
-        dest="config_path",
-        type=str,
-        default=None,
-        help="Path to synapse.yaml configuration file",
-    )
-    ui_parser.add_argument(
-        "--database-dir",
-        "--db-dir",
-        dest="database_dir",
-        type=str,
-        default=None,
-        help="Path to local database storage directory (default: ~/.synapse)",
-    )
-    ui_parser.add_argument(
-        "--open",
-        dest="open_browser",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Open default browser automatically (default: --open)",
-    )
-    ui_parser.add_argument(
-        "--watch",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Enable or disable real-time vault filesystem watcher (default: --watch)",
-    )
-    ui_parser.add_argument(
-        "--reindex",
-        action="store_true",
-        default=False,
-        help="Force full reindexing of all notes on startup",
-    )
-    ui_parser.add_argument(
-        "--log-file",
-        type=str,
-        default=None,
-        help="Path to application log file (default: ~/.synapse/synapse.log)",
-    )
-    ui_parser.add_argument(
-        "--log-level",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
-        default="INFO",
-        help="Logging verbosity level (default: INFO)",
-    )
-
-    return parser
+    return _build_parser()
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """
-    Parse command-line arguments, defaulting to 'serve' if no subcommand is supplied.
+    """Parse command-line arguments using the unified Synapse CLI parser."""
+    from synapse.cli import parse_args as _parse_args
 
-    Supports:
-        synapse serve --transport stdio
-        synapse --transport stdio
-        synapse --vault-path /path/to/vault
-        synapse ui --port 8765 --host 127.0.0.1
-    """
-    parser = build_parser()
-    args_list = list(argv) if argv is not None else list(sys.argv[1:])
-
-    # If invoked without subcommand or with options directly, insert 'serve'
-    if not args_list:
-        args_list.insert(0, "serve")
-    elif args_list[0].startswith("-") and args_list[0] not in ("-h", "--help"):
-        args_list.insert(0, "serve")
-
-    return parser.parse_args(args_list)
+    return _parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for Synapse MCP server."""
-    args = parse_args(argv)
+    """CLI entrypoint routing execution through the unified Synapse CLI."""
+    from synapse.cli import main as _main
 
-    if args.command == "serve":
-        run_server(
-            transport=args.transport,
-            vault_path=args.vault_path,
-            config_path=args.config_path,
-            database_dir=args.database_dir,
-            host=args.host,
-            port=args.port,
-            watch=args.watch,
-            force_reindex=args.reindex,
-            log_file=args.log_file,
-            log_level=args.log_level,
-        )
-        return 0
-
-    if args.command == "ui":
-        from synapse.ui_server import run_ui_server
-
-        run_ui_server(
-            host=args.host,
-            port=args.port,
-            vault_path=args.vault_path,
-            config_path=args.config_path,
-            database_dir=args.database_dir,
-            open_browser=args.open_browser,
-            watch=args.watch,
-            force_reindex=args.reindex,
-            log_file=args.log_file,
-            log_level=args.log_level,
-        )
-        return 0
-
-    return 0
+    return _main(argv)
 
 
 # Module-level default server instance

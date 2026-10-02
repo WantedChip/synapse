@@ -8,6 +8,7 @@ from synapse.ledger.session_log import (
     LedgerEvent,
     LedgerManager,
     default_utc_timestamp,
+    parse_retention_window,
     sanitize_parameters,
 )
 from synapse.ledger.summarizer import (
@@ -33,5 +34,6 @@ __all__ = [
     "estimate_token_count",
     "generate_context_brief",
     "normalize_note_title",
+    "parse_retention_window",
     "sanitize_parameters",
 ]

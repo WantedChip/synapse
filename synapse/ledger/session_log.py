@@ -10,11 +10,12 @@ from __future__ import annotations
 import gzip
 import logging
 import os
+import re
 import shutil
 import threading
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -591,3 +592,228 @@ class LedgerManager:
                     self.file_path.write_text("", encoding="utf-8")
                 self._event_count = 0
                 self._last_size = 0
+
+    def prune(
+        self,
+        older_than: str | int | float | timedelta = "30d",
+        dry_run: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """
+        Compresses and removes session ledger event records older than the specified
+        retention window.
+
+        Args:
+            older_than: Retention window specification (e.g. '30d', '7d', '24h').
+            dry_run: If True, evaluates pruning without modifying files on disk.
+            now: Optional reference datetime for deterministic testing.
+
+        Returns:
+            Dictionary with prune statistics:
+            {
+                "older_than": str(older_than),
+                "cutoff_timestamp": cutoff_iso,
+                "events_pruned": int,
+                "events_retained": int,
+                "files_removed": int,
+                "archives_updated": int,
+                "bytes_freed": int,
+                "dry_run": bool,
+            }
+        """
+        ref_time = now or datetime.now(UTC)
+        if ref_time.tzinfo is None:
+            ref_time = ref_time.replace(tzinfo=UTC)
+        else:
+            ref_time = ref_time.astimezone(UTC)
+
+        delta = parse_retention_window(older_than)
+        cutoff_dt = ref_time - delta
+        cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+        total_events_pruned = 0
+        total_events_retained = 0
+        total_files_removed = 0
+        total_archives_updated = 0
+        total_bytes_freed = 0
+
+        with self._thread_lock:
+            with self._file_lock:
+                # 1. First, compress any uncompressed archived jsonl files
+                parent = self.file_path.parent
+                if parent.exists():
+                    prefix = self.file_path.stem
+                    for uncompressed_archive in list(parent.glob(f"{prefix}-*.jsonl")):
+                        gz_target = uncompressed_archive.with_suffix(".jsonl.gz")
+                        if not dry_run:
+                            try:
+                                with open(uncompressed_archive, "rb") as f_in:
+                                    with gzip.open(gz_target, "wb") as f_out:
+                                        shutil.copyfileobj(f_in, f_out)
+                                uncompressed_archive.unlink()
+                            except Exception as err:
+                                logger.warning(
+                                    "Could not compress dangling archive %s: %s",
+                                    uncompressed_archive,
+                                    err,
+                                )
+
+                # 2. Inspect all archived .jsonl.gz files
+                for archive_path in self.get_archived_files():
+                    if not archive_path.exists():
+                        continue
+                    try:
+                        orig_size = archive_path.stat().st_size
+                    except OSError:
+                        orig_size = 0
+
+                    events = self._read_file_events(archive_path)
+                    retained_events: list[LedgerEvent] = []
+                    pruned_events: list[LedgerEvent] = []
+
+                    for ev in events:
+                        try:
+                            ev_dt = datetime.fromisoformat(ev.timestamp.replace("Z", "+00:00"))
+                            if ev_dt.tzinfo is None:
+                                ev_dt = ev_dt.replace(tzinfo=UTC)
+                            else:
+                                ev_dt = ev_dt.astimezone(UTC)
+                        except Exception:
+                            ev_dt = ref_time
+
+                        if ev_dt < cutoff_dt:
+                            pruned_events.append(ev)
+                        else:
+                            retained_events.append(ev)
+
+                    if pruned_events:
+                        total_events_pruned += len(pruned_events)
+                        if not dry_run:
+                            if not retained_events:
+                                try:
+                                    archive_path.unlink()
+                                    total_files_removed += 1
+                                    total_bytes_freed += orig_size
+                                except OSError as e:
+                                    logger.warning(
+                                        "Could not delete expired archive %s: %s",
+                                        archive_path,
+                                        e,
+                                    )
+                            else:
+                                try:
+                                    with gzip.open(archive_path, "wt", encoding="utf-8") as f_out:
+                                        for ev in retained_events:
+                                            f_out.write(ev.model_dump_json() + "\n")
+                                    new_size = archive_path.stat().st_size
+                                    total_archives_updated += 1
+                                    if orig_size > new_size:
+                                        total_bytes_freed += orig_size - new_size
+                                except Exception as e:
+                                    logger.warning(
+                                        "Could not rewrite archive %s: %s",
+                                        archive_path,
+                                        e,
+                                    )
+                        else:
+                            if not retained_events:
+                                total_files_removed += 1
+                                total_bytes_freed += orig_size
+                            else:
+                                total_archives_updated += 1
+
+                    total_events_retained += len(retained_events)
+
+                # 3. Inspect active ledger.jsonl
+                if self.file_path.exists():
+                    try:
+                        orig_active_size = self.file_path.stat().st_size
+                    except OSError:
+                        orig_active_size = 0
+
+                    active_events = self._read_file_events(self.file_path)
+                    active_retained: list[LedgerEvent] = []
+                    active_pruned: list[LedgerEvent] = []
+
+                    for ev in active_events:
+                        try:
+                            ev_dt = datetime.fromisoformat(ev.timestamp.replace("Z", "+00:00"))
+                            if ev_dt.tzinfo is None:
+                                ev_dt = ev_dt.replace(tzinfo=UTC)
+                            else:
+                                ev_dt = ev_dt.astimezone(UTC)
+                        except Exception:
+                            ev_dt = ref_time
+
+                        if ev_dt < cutoff_dt:
+                            active_pruned.append(ev)
+                        else:
+                            active_retained.append(ev)
+
+                    if active_pruned:
+                        total_events_pruned += len(active_pruned)
+                        if not dry_run:
+                            with open(self.file_path, "w", encoding="utf-8") as f:
+                                for ev in active_retained:
+                                    f.write(ev.model_dump_json() + "\n")
+                            try:
+                                new_active_size = self.file_path.stat().st_size
+                            except OSError:
+                                new_active_size = 0
+                            if orig_active_size > new_active_size:
+                                total_bytes_freed += orig_active_size - new_active_size
+                            self._event_count = len(active_retained)
+                            self._last_size = new_active_size
+
+                    total_events_retained += len(active_retained)
+
+        return {
+            "older_than": str(older_than),
+            "cutoff_timestamp": cutoff_iso,
+            "events_pruned": total_events_pruned,
+            "events_retained": total_events_retained,
+            "files_removed": total_files_removed,
+            "archives_updated": total_archives_updated,
+            "bytes_freed": total_bytes_freed,
+            "dry_run": dry_run,
+        }
+
+
+def parse_retention_window(older_than: str | int | float | timedelta) -> timedelta:
+    """
+    Parse a retention window string or duration into a datetime.timedelta.
+
+    Supported formats:
+        - "30d" / "30days" -> 30 days
+        - "2w" / "2weeks" -> 14 days
+        - "24h" / "24hours" -> 24 hours
+        - "60m" / "60minutes" -> 60 minutes
+        - 30 / "30" -> 30 days (default numeric unit is days)
+    """
+    if isinstance(older_than, timedelta):
+        return older_than
+    if isinstance(older_than, (int, float)):
+        return timedelta(days=float(older_than))
+
+    s = str(older_than).strip().lower()
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*([a-z]*)$", s)
+    if not m:
+        raise ValueError(
+            f"Invalid retention window format: '{older_than}'. Expected e.g. '30d', '7d', '24h'."
+        )
+
+    val = float(m.group(1))
+    unit = m.group(2)
+
+    if unit in ("", "d", "day", "days"):
+        return timedelta(days=val)
+    elif unit in ("w", "week", "weeks"):
+        return timedelta(weeks=val)
+    elif unit in ("h", "hr", "hrs", "hour", "hours"):
+        return timedelta(hours=val)
+    elif unit in ("m", "min", "mins", "minute", "minutes"):
+        return timedelta(minutes=val)
+    elif unit in ("s", "sec", "secs", "second", "seconds"):
+        return timedelta(seconds=val)
+    else:
+        raise ValueError(f"Unknown time unit '{unit}' in retention window: '{older_than}'")

@@ -11,12 +11,26 @@ from synapse.audit import (
     format_decay_report,
     scan_decay,
 )
+from synapse.cli import (
+    build_parser,
+    main,
+    parse_args,
+    purge_cache,
+    run_decay,
+    run_ledger_prune,
+    run_purge,
+    run_reindex,
+    run_review,
+    run_serve,
+    run_ui,
+)
 from synapse.config import SynapseConfig, load_config
 from synapse.ledger import (
     ContextSummarizer,
     LedgerEvent,
     LedgerManager,
     generate_context_brief,
+    parse_retention_window,
 )
 from synapse.models import (
     GraphEdge,
@@ -128,4 +142,16 @@ __all__ = [
     "StaleDraft",
     "format_decay_report",
     "scan_decay",
+    "build_parser",
+    "main",
+    "parse_args",
+    "parse_retention_window",
+    "purge_cache",
+    "run_decay",
+    "run_ledger_prune",
+    "run_purge",
+    "run_reindex",
+    "run_review",
+    "run_serve",
+    "run_ui",
 ]
