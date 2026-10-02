@@ -79,10 +79,15 @@ class SQLiteGraphStore:
                     title TEXT NOT NULL,
                     mtime REAL DEFAULT 0.0,
                     status TEXT DEFAULT 'draft',
+                    superseded_by TEXT,
                     frontmatter_json TEXT DEFAULT '{}'
                 );
                 """
             )
+            try:
+                self.conn.execute("ALTER TABLE nodes ADD COLUMN superseded_by TEXT;")
+            except sqlite3.OperationalError:
+                pass
             self.conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS edges (
@@ -99,6 +104,9 @@ class SQLiteGraphStore:
             self.conn.execute("CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);")
             self.conn.execute("CREATE INDEX IF NOT EXISTS idx_edges_type ON edges(type);")
             self.conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status);")
+            self.conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_nodes_superseded_by ON nodes(superseded_by);"
+            )
 
     def sync_note_graph(
         self,
@@ -106,6 +114,7 @@ class SQLiteGraphStore:
         title: str | None = None,
         mtime: float | None = 0.0,
         status: str = "draft",
+        superseded_by: str | None = None,
         frontmatter: dict[str, Any] | None = None,
         links: Sequence[Any] | None = None,
         tags: Sequence[str] | None = None,
@@ -121,6 +130,7 @@ class SQLiteGraphStore:
             title: Human-readable note title. Defaults to stem of note_path.
             mtime: File modification timestamp.
             status: Lifecycle status ('draft', 'reviewed', 'superseded').
+            superseded_by: Optional ID/path of newer note superseding this note.
             frontmatter: Dictionary of frontmatter properties.
             links: Collection of outgoing links (GraphEdge, dicts, tuples, or ResolvedLinks).
             tags: Collection of tag strings associated with this note.
@@ -133,6 +143,34 @@ class SQLiteGraphStore:
         fm_dict = dict(frontmatter) if frontmatter is not None else {}
         if tags is not None and "tags" not in fm_dict:
             fm_dict["tags"] = list(tags)
+
+        if superseded_by is None and "superseded_by" in fm_dict and fm_dict["superseded_by"]:
+            superseded_by = str(fm_dict["superseded_by"])
+
+        # Check existing node in DB for preserved superseded_by
+        if superseded_by is None:
+            cur = self.conn.execute(
+                "SELECT superseded_by, status FROM nodes WHERE id = ?;", (norm_note_path,)
+            )
+            ex_row = cur.fetchone()
+            if ex_row and ex_row["superseded_by"]:
+                superseded_by = str(ex_row["superseded_by"])
+
+        # Check incoming 'supersedes' edge
+        if superseded_by is None:
+            cur = self.conn.execute(
+                "SELECT source_id FROM edges WHERE target_id = ? AND type = 'supersedes' LIMIT 1;",
+                (norm_note_path,),
+            )
+            edge_row = cur.fetchone()
+            if edge_row and edge_row["source_id"]:
+                superseded_by = str(edge_row["source_id"])
+
+        if superseded_by:
+            resolved_status = "superseded"
+            fm_dict["superseded_by"] = superseded_by
+
+        fm_dict["status"] = resolved_status
         frontmatter_json = json.dumps(fm_dict)
 
         # Prepare edge records
@@ -150,7 +188,6 @@ class SQLiteGraphStore:
                     target_id = item
                 elif isinstance(item, GraphEdge):
                     target_id = item.target_id
-
                     edge_type = item.type
                     weight = item.weight
                     snippet = item.context_snippet
@@ -201,15 +238,23 @@ class SQLiteGraphStore:
             # 1. Upsert node in nodes table
             self.conn.execute(
                 """
-                INSERT INTO nodes (id, title, mtime, status, frontmatter_json)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO nodes (id, title, mtime, status, superseded_by, frontmatter_json)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     mtime = excluded.mtime,
                     status = excluded.status,
+                    superseded_by = excluded.superseded_by,
                     frontmatter_json = excluded.frontmatter_json;
                 """,
-                (norm_note_path, resolved_title, resolved_mtime, resolved_status, frontmatter_json),
+                (
+                    norm_note_path,
+                    resolved_title,
+                    resolved_mtime,
+                    resolved_status,
+                    superseded_by,
+                    frontmatter_json,
+                ),
             )
 
             # 2. Cleanly purge prior outgoing edges for this note
@@ -247,17 +292,33 @@ class SQLiteGraphStore:
         except Exception:
             frontmatter = {}
 
-        tags: list[str] = list(frontmatter.get("tags", []))
-        if not tags:
-            tag_cursor = self.conn.execute(
-                """
-                SELECT target_id FROM edges
-                WHERE source_id = ? AND type = 'tag'
-                ORDER BY target_id ASC;
-                """,
-                (row["id"],),
-            )
-            tags = [t_row["target_id"].lstrip("#") for t_row in tag_cursor.fetchall()]
+        superseded_by: str | None = None
+        if "superseded_by" in row.keys() and row["superseded_by"]:
+            superseded_by = str(row["superseded_by"])
+        elif frontmatter.get("superseded_by"):
+            superseded_by = str(frontmatter["superseded_by"])
+
+        tag_cursor = self.conn.execute(
+            """
+            SELECT target_id FROM edges
+            WHERE source_id = ? AND type = 'tag'
+            ORDER BY target_id ASC;
+            """,
+            (row["id"],),
+        )
+        edge_tags = [t_row["target_id"].lstrip("#") for t_row in tag_cursor.fetchall()]
+        fm_tags = (
+            list(frontmatter.get("tags", []))
+            if isinstance(frontmatter.get("tags"), (list, tuple))
+            else []
+        )
+        seen_tags: set[str] = set()
+        tags: list[str] = []
+        for t in fm_tags + edge_tags:
+            t_clean = str(t).lstrip("#")
+            if t_clean and t_clean not in seen_tags:
+                seen_tags.add(t_clean)
+                tags.append(t_clean)
 
         return GraphNode(
             id=row["id"],
@@ -265,6 +326,7 @@ class SQLiteGraphStore:
             path=row["id"],
             mtime=row["mtime"],
             status=row["status"],
+            superseded_by=superseded_by,
             tags=tags,
             frontmatter=frontmatter,
             node_type="note",
@@ -274,7 +336,8 @@ class SQLiteGraphStore:
         """Retrieve a single note node by relative path or return None if not indexed."""
         norm_path = _normalize_path(note_path)
         cursor = self.conn.execute(
-            "SELECT id, title, mtime, status, frontmatter_json FROM nodes WHERE id = ?;",
+            "SELECT id, title, mtime, status, superseded_by, frontmatter_json "
+            "FROM nodes WHERE id = ?;",
             (norm_path,),
         )
         row = cursor.fetchone()
@@ -294,7 +357,7 @@ class SQLiteGraphStore:
             status: Optional lifecycle status filter ('draft', 'reviewed', etc.).
             limit: Maximum number of nodes to return.
         """
-        query = "SELECT id, title, mtime, status, frontmatter_json FROM nodes"
+        query = "SELECT id, title, mtime, status, superseded_by, frontmatter_json FROM nodes"
         params: list[Any] = []
         if status is not None:
             query += " WHERE status = ?"
@@ -306,6 +369,171 @@ class SQLiteGraphStore:
 
         cursor = self.conn.execute(query, params)
         return [self._row_to_node(row) for row in cursor.fetchall()]
+
+    def mark_superseded(
+        self,
+        target_path_or_id: str,
+        superseded_by_id: str,
+    ) -> bool:
+        """
+        Update an earlier note's metadata in SQLite nodes table.
+
+        Sets status='superseded' and populates superseded_by=<superseded_by_id>,
+        and updates frontmatter_json.
+
+        Args:
+            target_path_or_id: Target note path or identifier to supersede.
+            superseded_by_id: Identifier or path of the superseding note.
+
+        Returns:
+            True if the target note was found and marked or inserted as placeholder.
+        """
+        norm_target = _normalize_path(target_path_or_id)
+        with self.conn:
+            cursor = self.conn.execute(
+                """
+                SELECT id, title, mtime, frontmatter_json
+                FROM nodes
+                WHERE id = ?
+                   OR id = ?
+                   OR id = ?
+                   OR json_extract(frontmatter_json, '$.id') = ?
+                LIMIT 1;
+                """,
+                (
+                    norm_target,
+                    f"{norm_target}.md" if not norm_target.endswith(".md") else norm_target,
+                    norm_target[:-3] if norm_target.endswith(".md") else norm_target,
+                    target_path_or_id,
+                ),
+            )
+            row = cursor.fetchone()
+            if row:
+                node_id = row["id"]
+                try:
+                    fm = json.loads(row["frontmatter_json"]) if row["frontmatter_json"] else {}
+                except Exception:
+                    fm = {}
+                fm["status"] = "superseded"
+                fm["superseded_by"] = superseded_by_id
+                fm_json = json.dumps(fm)
+
+                self.conn.execute(
+                    """
+                    UPDATE nodes
+                    SET status = 'superseded',
+                        superseded_by = ?,
+                        frontmatter_json = ?
+                    WHERE id = ?;
+                    """,
+                    (superseded_by_id, fm_json, node_id),
+                )
+                return True
+            else:
+                target_path = norm_target if norm_target.endswith(".md") else f"{norm_target}.md"
+                title = Path(target_path).stem
+                fm = {
+                    "id": target_path_or_id,
+                    "status": "superseded",
+                    "superseded_by": superseded_by_id,
+                }
+                self.conn.execute(
+                    """
+                    INSERT INTO nodes (id, title, mtime, status, superseded_by, frontmatter_json)
+                    VALUES (?, ?, 0.0, 'superseded', ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        status = 'superseded',
+                        superseded_by = excluded.superseded_by,
+                        frontmatter_json = excluded.frontmatter_json;
+                    """,
+                    (target_path, title, superseded_by_id, json.dumps(fm)),
+                )
+                return True
+
+    def get_superseded_notes(self, note_path_or_id: str) -> list[GraphNode]:
+        """Retrieve notes that the specified note supersedes via outgoing 'supersedes' edges."""
+        norm_path = _normalize_path(note_path_or_id)
+        cursor = self.conn.execute(
+            """
+            SELECT n.id, n.title, n.mtime, n.status, n.superseded_by, n.frontmatter_json
+            FROM nodes n
+            JOIN edges e ON n.id = e.target_id
+            WHERE e.source_id = ? AND e.type = 'supersedes'
+            ORDER BY n.id ASC;
+            """,
+            (norm_path,),
+        )
+        return [self._row_to_node(row) for row in cursor.fetchall()]
+
+    def get_superseding_note(self, note_path_or_id: str) -> GraphNode | None:
+        """Retrieve the note that supersedes the specified note."""
+        norm_path = _normalize_path(note_path_or_id)
+        cursor = self.conn.execute(
+            """
+            SELECT n.id, n.title, n.mtime, n.status, n.superseded_by, n.frontmatter_json
+            FROM nodes n
+            JOIN edges e ON n.id = e.source_id
+            WHERE e.target_id = ? AND e.type = 'supersedes'
+            LIMIT 1;
+            """,
+            (norm_path,),
+        )
+        row = cursor.fetchone()
+        if row:
+            return self._row_to_node(row)
+
+        # Fallback to checking superseded_by column
+        node = self.get_node(norm_path)
+        if node and node.superseded_by:
+            return self.get_node(node.superseded_by)
+        return None
+
+    def get_supersession_lineage(self, note_path_or_id: str) -> list[GraphNode]:
+        """
+        Traverse the full supersession lineage chain from oldest ancestor to newest revision.
+        """
+        norm_path = _normalize_path(note_path_or_id)
+        current = self.get_node(norm_path)
+        if not current:
+            return []
+
+        # 1. Traverse backwards to find the root / oldest ancestor
+        root = current
+        visited_backward: set[str] = {root.id}
+        while True:
+            cursor = self.conn.execute(
+                """
+                SELECT target_id FROM edges
+                WHERE source_id = ? AND type = 'supersedes'
+                LIMIT 1;
+                """,
+                (root.id,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                break
+            prev_id = str(row["target_id"])
+            if prev_id in visited_backward:
+                break
+            prev_node = self.get_node(prev_id)
+            if not prev_node:
+                break
+            visited_backward.add(prev_id)
+            root = prev_node
+
+        # 2. Traverse forward from root to tip
+        lineage: list[GraphNode] = [root]
+        visited_forward: set[str] = {root.id}
+        curr = root
+        while True:
+            next_node = self.get_superseding_note(curr.id)
+            if not next_node or next_node.id in visited_forward:
+                break
+            visited_forward.add(next_node.id)
+            lineage.append(next_node)
+            curr = next_node
+
+        return lineage
 
     def count_nodes(self) -> int:
         """Return total number of indexed note nodes."""
@@ -484,7 +712,7 @@ class SQLiteGraphStore:
         placeholders = ",".join("?" for _ in adjacent_ids)
         cursor = self.conn.execute(
             f"""
-            SELECT id, title, mtime, status, frontmatter_json
+            SELECT id, title, mtime, status, superseded_by, frontmatter_json
             FROM nodes WHERE id IN ({placeholders});
             """,
             adjacent_ids,
@@ -566,7 +794,7 @@ class SQLiteGraphStore:
         tag_with_hash = f"#{clean_tag}"
         cursor = self.conn.execute(
             """
-            SELECT DISTINCT n.id, n.title, n.mtime, n.status, n.frontmatter_json
+            SELECT DISTINCT n.id, n.title, n.mtime, n.status, n.superseded_by, n.frontmatter_json
             FROM nodes n
             JOIN edges e ON n.id = e.source_id
             WHERE e.type = 'tag' AND (e.target_id = ? OR e.target_id = ?)

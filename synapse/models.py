@@ -48,6 +48,7 @@ class GraphNode(BaseModel):
     path: str | None = None
     mtime: float | None = None
     status: Literal["draft", "reviewed", "superseded"] | str = "draft"
+    superseded_by: str | None = None
     tags: list[str] = Field(default_factory=list)
     frontmatter: dict[str, Any] = Field(default_factory=dict)
     node_type: str = "note"
@@ -66,7 +67,7 @@ class GraphEdge(BaseModel):
     id: int | None = None
     source_id: str
     target_id: str
-    type: Literal["wikilink", "tag", "hierarchy"] | str = "wikilink"
+    type: Literal["wikilink", "tag", "hierarchy", "supersedes"] | str = "wikilink"
     weight: float = 1.0
     context_snippet: str | None = None
 

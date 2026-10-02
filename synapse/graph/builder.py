@@ -506,22 +506,77 @@ class GraphBuilder:
                 )
             )
 
+        norm_source_id = _normalize_path(note_path)
+        superseded_targets: list[str] = []
+
+        if metadata.supersedes:
+            raw_targets = (
+                metadata.supersedes
+                if isinstance(metadata.supersedes, (list, tuple))
+                else [str(metadata.supersedes)]
+            )
+            for raw_target in raw_targets:
+                clean_target = str(raw_target).strip()
+                clean_target = re.sub(r"^\[\[(.*?)\]\]$", r"\1", clean_target).strip().strip("'\"")
+                if not clean_target:
+                    continue
+
+                # Resolve target through WikilinkResolver
+                resolved_target_path, is_resolved = self.resolver.resolve(
+                    clean_target, source_path=note_path
+                )
+
+                if target_store.get_node(resolved_target_path) is not None:
+                    target_id = resolved_target_path
+                elif target_store.get_node(clean_target) is not None:
+                    target_id = clean_target
+                else:
+                    target_id = resolved_target_path if is_resolved else clean_target
+
+                norm_target_id = _normalize_path(target_id)
+                superseded_targets.append(norm_target_id)
+
+                # Record directed edge in SQLite: 'supersedes' from new note to earlier note
+                edges.append(
+                    GraphEdge(
+                        source_id=norm_source_id,
+                        target_id=norm_target_id,
+                        type="supersedes",
+                        weight=1.0,
+                        context_snippet=f"supersedes: {clean_target}",
+                    )
+                )
+
         target_store.sync_note_graph(
             note_path=note_path,
             title=title,
             mtime=mtime,
             status=metadata.status,
+            superseded_by=metadata.superseded_by,
             frontmatter=metadata.model_dump(),
             links=edges,
             tags=all_tags,
         )
 
+        # Automatically update earlier note's metadata in SQLite nodes table
+        new_note_identifier = metadata.id or norm_source_id
+        for target_id in superseded_targets:
+            target_store.mark_superseded(target_id, new_note_identifier)
+
+        node_status = metadata.status
+        node_superseded_by = metadata.superseded_by
+        synced_node = target_store.get_node(norm_source_id)
+        if synced_node is not None:
+            node_status = synced_node.status
+            node_superseded_by = synced_node.superseded_by
+
         return GraphNode(
-            id=_normalize_path(note_path),
+            id=norm_source_id,
             title=title,
-            path=_normalize_path(note_path),
+            path=norm_source_id,
             mtime=mtime or 0.0,
-            status=metadata.status,
+            status=node_status,
+            superseded_by=node_superseded_by,
             tags=all_tags,
             frontmatter=metadata.model_dump(),
             node_type="note",

@@ -952,6 +952,10 @@ async def handle_search(request: Request) -> JSONResponse:
         else None
     )
 
+    include_superseded = bool(body.get("include_superseded", True))
+    as_of = body.get("as_of")
+    historical = bool(body.get("historical", False))
+
     fetch_limit = max(top_k * 5, 25) if clean_tag else max(top_k * 3, 20)
     candidates = hybrid_search(
         query=query,
@@ -962,6 +966,10 @@ async def handle_search(request: Request) -> JSONResponse:
         graph_store=context.graph_store,
         channel_limit=fetch_limit,
         rerank_alpha=context.config.rerank_alpha,
+        include_superseded=include_superseded,
+        as_of=as_of,
+        historical=historical,
+        temporal_decay=True,
     )
 
     filtered = []

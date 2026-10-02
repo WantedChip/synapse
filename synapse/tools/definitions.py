@@ -12,7 +12,7 @@ Exposes:
 from __future__ import annotations
 
 import logging
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -72,6 +72,18 @@ class SearchVaultParams(BaseModel):
     tag_filter: str | None = Field(
         default=None,
         description="Optional tag filter (case-insensitive, '#' optional)",
+    )
+    include_superseded: bool = Field(
+        default=True,
+        description="Whether to include superseded notes in results (default True, 70% penalty)",
+    )
+    as_of: str | None = Field(
+        default=None,
+        description="Optional ISO timestamp for historical point-in-time search",
+    )
+    historical: bool = Field(
+        default=False,
+        description="If True, retrieves historical context without supersession penalty",
     )
 
 
@@ -231,6 +243,9 @@ def execute_search_vault(
     query: str,
     top_k: int = 5,
     tag_filter: str | None = None,
+    include_superseded: bool = True,
+    as_of: str | datetime | None = None,
+    historical: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Execute hybrid search (dense vector + sparse BM25) with graph re-ranking and tag filtering.
@@ -240,6 +255,9 @@ def execute_search_vault(
         query: Search query text.
         top_k: Maximum number of ranked results to return.
         tag_filter: Optional tag filter (case-insensitive, '#' optional).
+        include_superseded: Whether to include superseded notes (default True, 70% penalty).
+        as_of: Optional ISO timestamp or datetime for point-in-time search without penalty.
+        historical: If True, retrieves historical context without supersession penalty.
 
     Returns:
         List of structured result dicts containing: note_path, header_path, content_snippet,
@@ -264,6 +282,10 @@ def execute_search_vault(
         graph_store=context.graph_store,
         channel_limit=fetch_limit,
         rerank_alpha=context.config.rerank_alpha,
+        include_superseded=include_superseded,
+        as_of=as_of,
+        historical=historical,
+        temporal_decay=True,
     )
 
     filtered: list[Any] = []
@@ -890,13 +912,17 @@ def register_read_tools(server: MCPServer, context: ServerContext | None = None)
         description=(
             "Execute hybrid retrieval (dense vector similarity + sparse BM25 keyword matching) "
             "with topological graph centrality re-ranking over notes in the Obsidian vault. "
-            "Optionally filters candidates by note tag (case-insensitive, '#' optional)."
+            "Optionally filters candidates by note tag (case-insensitive, '#' optional), "
+            "and supports temporal queries (include_superseded, as_of, historical)."
         ),
     )
     def search_vault_tool(
         query: str,
         top_k: int = 5,
         tag_filter: str | None = None,
+        include_superseded: bool = True,
+        as_of: str | None = None,
+        historical: bool = False,
     ) -> list[dict[str, Any]]:
         """
         Search Obsidian vault notes using hybrid semantic and lexical retrieval.
@@ -905,13 +931,24 @@ def register_read_tools(server: MCPServer, context: ServerContext | None = None)
             query: Search query text.
             top_k: Maximum number of ranked results to return (default: 5).
             tag_filter: Optional tag filter (e.g. 'project/synapse' or '#backend').
+            include_superseded: Whether to include superseded notes (default: True).
+            as_of: Optional ISO timestamp for historical point-in-time search.
+            historical: If True, retrieves historical context without supersession penalty.
 
         Returns:
             List of result dicts with note_path, header_path, content_snippet, score,
             vector_score, bm25_score, graph_boost, and status.
         """
         ctx = _resolve_context(server, context)
-        return execute_search_vault(ctx, query=query, top_k=top_k, tag_filter=tag_filter)
+        return execute_search_vault(
+            ctx,
+            query=query,
+            top_k=top_k,
+            tag_filter=tag_filter,
+            include_superseded=include_superseded,
+            as_of=as_of,
+            historical=historical,
+        )
 
     @server.tool(
         name="get_note",
@@ -1150,11 +1187,22 @@ def search_vault(
     query: str,
     top_k: int = 5,
     tag_filter: str | None = None,
+    include_superseded: bool = True,
+    as_of: str | datetime | None = None,
+    historical: bool = False,
     context: ServerContext | None = None,
 ) -> list[dict[str, Any]]:
     """Standalone/direct invocation of search_vault."""
     ctx = _resolve_context(context=context)
-    return execute_search_vault(ctx, query=query, top_k=top_k, tag_filter=tag_filter)
+    return execute_search_vault(
+        ctx,
+        query=query,
+        top_k=top_k,
+        tag_filter=tag_filter,
+        include_superseded=include_superseded,
+        as_of=as_of,
+        historical=historical,
+    )
 
 
 def get_note(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
@@ -176,13 +177,19 @@ def hybrid_search(
     channel_limit: int | None = None,
     graph_store: SQLiteGraphStore | None = None,
     rerank_alpha: float = 0.25,
+    include_superseded: bool = True,
+    as_of: datetime | str | float | None = None,
+    historical: bool = False,
+    temporal_decay: bool = True,
+    superseded_penalty: float = 0.3,
 ) -> list[HybridSearchResult]:
     """
     Execute unified hybrid search across vector and BM25 lexical channels with RRF.
 
     Retrieves candidates from both systems without dropping disjoint matches, merges
-    them according to Reciprocal Rank Fusion, and optionally applies graph centrality
-    re-ranking if a graph_store is provided.
+    them according to Reciprocal Rank Fusion, applies temporal fact attenuation
+    (70% penalty for superseded notes unless historical), and optionally applies graph
+    centrality re-ranking if a graph_store is provided.
 
     Args:
         query: User search query string.
@@ -198,6 +205,11 @@ def hybrid_search(
         channel_limit: Number of candidates to fetch per channel before fusion.
         graph_store: Optional SQLiteGraphStore for topological centrality re-ranking.
         rerank_alpha: Weight for graph score during re-ranking (default 0.25).
+        include_superseded: If False, filters out superseded notes entirely.
+        as_of: Optional point-in-time timestamp for historical queries.
+        historical: If True, retrieves historical context without supersession penalty.
+        temporal_decay: Whether to apply temporal attenuation (default True).
+        superseded_penalty: Penalty multiplier for superseded notes (default 0.3).
 
     Returns:
         List of HybridSearchResult models sorted by fused score.
@@ -238,12 +250,12 @@ def hybrid_search(
         vector_results=vector_results,
         bm25_results=bm25_results,
         rrf_k=rrf_k,
-        top_k=fetch_k if graph_store is not None else top_k,
+        top_k=fetch_k if (graph_store is not None or temporal_decay) else top_k,
         vector_weight=vector_weight,
         bm25_weight=bm25_weight,
     )
 
-    # 4. Optional graph-aware re-ranking
+    # 4. Graph-aware re-ranking or temporal attenuation
     if graph_store is not None and fused_results:
         from synapse.retrieval.rerank import graph_rerank
 
@@ -252,8 +264,27 @@ def hybrid_search(
             graph_store=graph_store,
             alpha=rerank_alpha,
             top_k=top_k,
+            superseded_penalty=superseded_penalty,
+            include_superseded=include_superseded,
+            as_of=as_of,
+            historical=historical,
+            temporal_decay=temporal_decay,
         )
         return list(reranked)
+
+    if temporal_decay and fused_results:
+        from synapse.retrieval.rerank import apply_temporal_attenuation
+
+        attenuated = apply_temporal_attenuation(
+            candidates=fused_results,
+            graph_store=graph_store,
+            include_superseded=include_superseded,
+            as_of=as_of,
+            historical=historical,
+            superseded_penalty=superseded_penalty,
+            top_k=top_k,
+        )
+        return list(attenuated)
 
     return fused_results
 
@@ -275,6 +306,9 @@ class HybridRetriever:
         vector_weight: float = 1.0,
         bm25_weight: float = 1.0,
         rerank_alpha: float = 0.25,
+        include_superseded: bool = True,
+        temporal_decay: bool = True,
+        superseded_penalty: float = 0.3,
     ) -> None:
         self.vector_store = vector_store
         self.bm25_index = bm25_index
@@ -284,6 +318,9 @@ class HybridRetriever:
         self.vector_weight = vector_weight
         self.bm25_weight = bm25_weight
         self.rerank_alpha = rerank_alpha
+        self.include_superseded = include_superseded
+        self.temporal_decay = temporal_decay
+        self.superseded_penalty = superseded_penalty
 
     def search(
         self,
@@ -294,10 +331,22 @@ class HybridRetriever:
         channel_limit: int | None = None,
         graph_store: SQLiteGraphStore | None = None,
         rerank_alpha: float | None = None,
+        include_superseded: bool | None = None,
+        as_of: datetime | str | float | None = None,
+        historical: bool = False,
+        temporal_decay: bool | None = None,
+        superseded_penalty: float | None = None,
     ) -> list[HybridSearchResult]:
         """Execute hybrid search using configured stores and parameters."""
         effective_graph = self.graph_store if graph_store is None else graph_store
         effective_alpha = self.rerank_alpha if rerank_alpha is None else rerank_alpha
+        effective_inc = (
+            self.include_superseded if include_superseded is None else include_superseded
+        )
+        effective_temp = self.temporal_decay if temporal_decay is None else temporal_decay
+        effective_pen = (
+            self.superseded_penalty if superseded_penalty is None else superseded_penalty
+        )
         return hybrid_search(
             query=query,
             top_k=top_k,
@@ -312,4 +361,9 @@ class HybridRetriever:
             note_path=note_path,
             channel_limit=channel_limit,
             rerank_alpha=effective_alpha,
+            include_superseded=effective_inc,
+            as_of=as_of,
+            historical=historical,
+            temporal_decay=effective_temp,
+            superseded_penalty=effective_pen,
         )
