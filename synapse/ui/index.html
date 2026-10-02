@@ -3,21 +3,328 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Synapse — Review Cockpit</title>
+  <title>Synapse Cockpit — Review Dashboard &amp; Knowledge Explorer</title>
+  <meta name="description" content="Local-first git-mediated review cockpit, session ledger, and topological knowledge explorer for Synapse." />
   <link rel="stylesheet" href="/css/style.css" />
 </head>
 <body>
   <div id="app">
-    <header class="synapse-header">
-      <h1>Synapse Cockpit</h1>
-      <span class="status-indicator">Daemon Ready</span>
+    <!-- Top Bar (48px) -->
+    <header class="synapse-topbar" role="banner">
+      <div class="topbar-left">
+        <div class="brand">
+          <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
+          </svg>
+          <span class="brand-title">Synapse Cockpit</span>
+        </div>
+        <div class="vault-badge" id="vault-badge" title="Active Obsidian Vault Path">
+          <span class="badge-label">Vault</span>
+          <span class="vault-path" id="vault-path-text">~/obsidian/vault</span>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <button class="search-trigger" id="btn-search-trigger" aria-label="Open command palette" aria-keyshortcuts="Control+K Meta+K">
+          <div class="search-trigger-content">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <span>Search vault or jump to note...</span>
+          </div>
+          <kbd>Cmd+K</kbd>
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <div class="status-chip" id="chip-index-status" title="Indexer status">
+          <span class="status-dot ready" id="dot-index-status"></span>
+          <span class="status-label" id="label-index-status">Index Ready</span>
+        </div>
+        <div class="status-chip" id="chip-daemon-status" title="MCP Daemon status">
+          <span class="status-dot connected" id="dot-daemon-status"></span>
+          <span class="status-label" id="label-daemon-status">Daemon Ready</span>
+        </div>
+      </div>
     </header>
-    <main id="main-content">
-      <div id="pending-queue"></div>
-      <div id="diff-stage"></div>
-      <div id="graph-panel"></div>
+
+    <!-- Main Architectural 3-Column Workbench -->
+    <main class="workbench" id="main-content">
+      <!-- Left Rail (280px): Pending Branch Queue, Session Ledger & Indicators -->
+      <aside class="rail rail-left" id="rail-left" aria-label="Branch and Session Navigator">
+        <nav class="rail-tabs" role="tablist" aria-label="Navigator Views">
+          <button role="tab" id="tab-pending" aria-selected="true" aria-controls="panel-pending" class="rail-tab active">
+            Pending Branches <span class="counter-badge highlight" id="pending-counter">0</span>
+          </button>
+          <button role="tab" id="tab-ledger" aria-selected="false" aria-controls="panel-ledger" class="rail-tab">
+            Session Ledger
+          </button>
+        </nav>
+
+        <!-- Panel 1: Pending Branches -->
+        <div id="panel-pending" role="tabpanel" aria-labelledby="tab-pending" class="rail-panel">
+          <div class="panel-header">
+            <span class="panel-title">Pending Branches</span>
+            <span class="badge-tag" id="pending-filter-tag">agent/*</span>
+          </div>
+          <div class="branch-queue" id="pending-queue" role="list">
+            <div class="empty-state" id="pending-empty">
+              <div class="empty-state-title">Vault in Sync</div>
+              <div class="empty-state-desc">No unmerged agent branches currently pending review.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel 2: Session Ledger -->
+        <div id="panel-ledger" role="tabpanel" aria-labelledby="tab-ledger" class="rail-panel hidden">
+          <div class="panel-header">
+            <span class="panel-title">Audit Timeline</span>
+            <span class="badge-tag">JSONL Log</span>
+          </div>
+          <div class="ledger-timeline" id="ledger-timeline" role="feed" aria-busy="false">
+            <div class="empty-state" id="ledger-empty">
+              <div class="empty-state-title">Ledger Synchronized</div>
+              <div class="empty-state-desc">Tool and merge audit events will appear here in real-time.</div>
+            </div>
+          </div>
+          <div style="padding: var(--space-3); border-top: 1px solid var(--border-hairline);">
+            <button class="btn btn-secondary btn-full" id="btn-copy-context" title="Copy LLM context brief to eliminate agent cold-start">
+              Copy Context Brief
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Center Stage (Flex-1): Diff Viewport / Conflict Resolver / Note Editor -->
+      <section class="stage center-stage" id="center-stage" aria-label="Review Stage">
+        <!-- Active Review Banner -->
+        <div class="stage-banner" id="active-branch-banner">
+          <div class="branch-identity">
+            <span class="agent-badge" id="active-agent-badge">agent</span>
+            <span class="branch-name" id="active-branch-name">No branch selected</span>
+            <span class="branch-commit" id="active-commit-sha">HEAD</span>
+          </div>
+          <div class="review-actions">
+            <button class="btn btn-approve" id="btn-merge" title="Approve &amp; Fast-Forward Merge (A)">
+              <span>Merge</span> <kbd>A</kbd>
+            </button>
+            <button class="btn btn-reject" id="btn-reject" title="Reject &amp; Discard Branch (R)">
+              <span>Reject</span> <kbd>R</kbd>
+            </button>
+            <a class="btn btn-ghost" id="btn-open-obsidian" href="#" target="_blank" rel="noopener noreferrer" title="Open Note in Desktop Obsidian">
+              <span>Obsidian</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- Agent Reasoning & Provenance Header -->
+        <div class="provenance-card" id="provenance-card">
+          <div class="provenance-header">
+            <span class="provenance-title">Agent Reasoning &amp; Provenance</span>
+            <span class="provenance-conf" id="provenance-confidence">Confidence: —</span>
+          </div>
+          <div class="provenance-reasoning" id="provenance-reasoning-text">
+            Select an unmerged branch from the queue to inspect unified diffs, frontmatter updates, and agent reasoning.
+          </div>
+        </div>
+
+        <!-- Diff Viewport -->
+        <div class="stage-viewport" id="diff-stage" role="region" aria-label="Diff Viewport">
+          <div class="diff-container" id="diff-container">
+            <div class="diff-header">
+              <span class="diff-filename" id="diff-filename">No file selected</span>
+              <span class="badge-tag" id="diff-stats">+0 / -0</span>
+            </div>
+            <div class="diff-lines" id="diff-lines">
+              <div class="empty-state" style="padding: var(--space-8);">
+                <div class="empty-state-desc">Select an agent branch to load its side-by-side or unified diff.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Conflict Resolver Viewport (Hidden unless 409 conflict is active) -->
+        <div class="stage-viewport hidden" id="conflict-stage" role="region" aria-label="Conflict Resolver">
+          <div class="panel-header" style="background-color: var(--git-staged-bg); border: 1px solid var(--git-staged-border); border-radius: var(--radius-micro); margin-bottom: var(--space-3);">
+            <span style="color: var(--git-staged-text); font-weight: 600;">Merge Conflict Detected</span>
+            <span style="color: var(--text-secondary); font-size: 11px;">Select hunks or resolve inline</span>
+          </div>
+          <div id="conflict-hunks-container"></div>
+        </div>
+
+        <!-- Note Editor Viewport (Hidden unless editing draft) -->
+        <div class="stage-viewport hidden" id="editor-stage" role="region" aria-label="Note Editor">
+          <div id="editor-container"></div>
+        </div>
+      </section>
+
+      <!-- Right Rail (320px): Note Metadata Inspector, Wikilinks & Topological Graph -->
+      <aside class="rail rail-right" id="rail-right" aria-label="Note Metadata and Knowledge Topology">
+        <!-- Section 1: Note Metadata Inspector -->
+        <section class="inspector-section" id="note-inspector">
+          <div class="section-header">
+            <h2 class="section-title">Note Inspector</h2>
+          </div>
+          <div class="metadata-grid" id="metadata-fields">
+            <div class="meta-row">
+              <span class="meta-key">ID</span>
+              <span class="meta-val" id="meta-note-id">—</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-key">Status</span>
+              <span class="meta-val" id="meta-note-status">—</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-key">Source Agent</span>
+              <span class="meta-val" id="meta-source-agent">—</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-key">Confidence</span>
+              <span class="meta-val" id="meta-confidence">—</span>
+            </div>
+            <div class="meta-row">
+              <span class="meta-key">Tags</span>
+              <span class="meta-val" id="meta-note-tags">—</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 2: Wikilink Backlinks Tray -->
+        <section class="inspector-section" id="backlinks-tray">
+          <div class="section-header">
+            <h2 class="section-title">Wikilink Backlinks</h2>
+            <span class="counter-badge" id="backlinks-count">0</span>
+          </div>
+          <ul class="backlinks-list" id="backlinks-list" aria-label="Connected Wikilinks">
+            <li class="empty-state-desc" style="padding: var(--space-2) 0;">No incoming or outgoing links found.</li>
+          </ul>
+        </section>
+
+        <!-- Section 3: Topological Graph Canvas -->
+        <section class="inspector-section graph-section" id="graph-panel">
+          <div class="section-header">
+            <h2 class="section-title">Topological Graph</h2>
+            <span class="badge-tag" id="graph-legend">2-hop neighborhood</span>
+          </div>
+          <div class="graph-viewport" id="graph-viewport">
+            <canvas id="graph-canvas" width="288" height="240" aria-label="Interactive Wikilink Knowledge Graph"></canvas>
+            <div class="graph-overlay-hint">Drag to pin • Click to inspect • Double-click to center</div>
+          </div>
+        </section>
+
+        <!-- Section 4: Retrieval Playground Breakdown -->
+        <section class="inspector-section" id="retrieval-playground">
+          <div class="section-header">
+            <h2 class="section-title">Retrieval Breakdown</h2>
+            <span class="badge-tag">RRF Composite</span>
+          </div>
+          <div class="retrieval-scores" id="retrieval-scores">
+            <div class="score-row">
+              <span class="score-label">Vector RRF</span>
+              <span class="score-val" id="score-vector">—</span>
+            </div>
+            <div class="score-row">
+              <span class="score-label">BM25 Lexical</span>
+              <span class="score-val" id="score-bm25">—</span>
+            </div>
+            <div class="score-row">
+              <span class="score-label">Graph Boost</span>
+              <span class="score-val" id="score-graph">—</span>
+            </div>
+            <div class="score-row total">
+              <span class="score-label">Composite Score</span>
+              <span class="score-val" id="score-composite">—</span>
+            </div>
+          </div>
+        </section>
+      </aside>
     </main>
+
+    <!-- Bottom Status Tray (28px) -->
+    <footer class="status-tray" id="status-tray" role="contentinfo">
+      <div class="tray-left">
+        <span class="tray-badge" id="tray-port">
+          <span class="dot-live"></span> localhost:8765
+        </span>
+        <span class="tray-badge" id="tray-head">
+          HEAD: <code id="tray-head-sha">main</code>
+        </span>
+        <span class="tray-badge" id="tray-unmerged">
+          <span id="tray-unmerged-count">0</span> unmerged
+        </span>
+      </div>
+
+      <div class="tray-center">
+        <div class="tray-shortcuts" aria-label="Keyboard Shortcuts">
+          <span><kbd>A</kbd> Merge</span>
+          <span><kbd>R</kbd> Reject</span>
+          <span><kbd>j</kbd>/<kbd>k</kbd> Hunk</span>
+          <span><kbd>Cmd+K</kbd> Search</span>
+        </div>
+      </div>
+
+      <div class="tray-right">
+        <div class="tray-links">
+          <a href="#privacy" class="tray-link" id="link-privacy">Privacy</a>
+          <a href="#terms" class="tray-link" id="link-terms">Terms</a>
+          <a href="#ai-advisory" class="tray-link" id="link-ai-advisory">AI Advisory</a>
+          <a href="#license" class="tray-link" id="link-license">Apache 2.0</a>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Command Palette Modal (Cmd+K) -->
+    <div class="modal-overlay hidden" id="command-palette-overlay" role="dialog" aria-modal="true" aria-labelledby="palette-label">
+      <div class="modal-palette" id="command-palette">
+        <div class="palette-input-wrap">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="text" class="palette-input" id="palette-search-input" placeholder="Search notes, jump to branch, or type a command..." autocomplete="off" />
+          <kbd class="palette-esc-hint">Esc</kbd>
+        </div>
+        <div class="palette-results" id="palette-results" role="listbox" id="palette-label">
+          <div class="empty-state" style="padding: var(--space-4);">
+            <div class="empty-state-desc">Type to search notes or navigate pending branches...</div>
+          </div>
+        </div>
+        <div class="palette-footer">
+          <span>Navigate <kbd>↑</kbd><kbd>↓</kbd></span>
+          <span>Select <kbd>↵</kbd></span>
+          <span>Close <kbd>Esc</kbd></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Reject Confirmation Dialog -->
+    <div class="modal-overlay hidden" id="reject-dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="reject-dialog-title">
+      <div class="dialog-box" id="reject-dialog">
+        <h3 class="dialog-title" id="reject-dialog-title">Discard Agent Branch?</h3>
+        <p class="dialog-desc">
+          This will permanently delete branch <code id="reject-branch-name">agent/...</code> from your local git repository. This action cannot be undone.
+        </p>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" id="btn-cancel-reject">Cancel <kbd>Esc</kbd></button>
+          <button class="btn btn-reject" id="btn-confirm-reject">Discard Branch <kbd>Enter</kbd></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Undo Toast Notification -->
+    <div class="toast-container" id="toast-container" aria-live="polite">
+      <div class="toast hidden" id="undo-toast">
+        <span class="toast-message" id="toast-message">Branch merged to main</span>
+        <button class="btn-undo" id="btn-undo-action">Undo</button>
+      </div>
+    </div>
+
+    <!-- Screen Reader Live Announcements -->
+    <div class="sr-only" aria-live="polite" id="aria-announcer-polite"></div>
+    <div class="sr-only" aria-live="assertive" id="aria-announcer-assertive"></div>
   </div>
+
   <script src="/js/app.js"></script>
 </body>
 </html>

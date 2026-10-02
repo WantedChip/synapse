@@ -983,6 +983,101 @@ def _ensure_static_assets(ui_dir: Path) -> None:
             encoding="utf-8",
         )
 
+    headers_file = ui_dir / "_headers"
+    if not headers_file.exists():
+        headers_lines = [
+            "/*",
+            f"  Content-Security-Policy: {DEFAULT_SECURITY_HEADERS['Content-Security-Policy']}",
+            f"  X-Content-Type-Options: {DEFAULT_SECURITY_HEADERS['X-Content-Type-Options']}",
+            f"  X-Frame-Options: {DEFAULT_SECURITY_HEADERS['X-Frame-Options']}",
+            f"  Referrer-Policy: {DEFAULT_SECURITY_HEADERS['Referrer-Policy']}",
+            f"  Permissions-Policy: {DEFAULT_SECURITY_HEADERS['Permissions-Policy']}",
+            (
+                "  Cross-Origin-Opener-Policy: "
+                f"{DEFAULT_SECURITY_HEADERS['Cross-Origin-Opener-Policy']}"
+            ),
+            (
+                "  Cross-Origin-Resource-Policy: "
+                f"{DEFAULT_SECURITY_HEADERS['Cross-Origin-Resource-Policy']}"
+            ),
+            "",
+        ]
+        headers_file.write_text("\n".join(headers_lines), encoding="utf-8")
+
+    fonts_dir = ui_dir / "fonts"
+    fonts_dir.mkdir(parents=True, exist_ok=True)
+
+
+DEFAULT_SECURITY_HEADERS: dict[str, str] = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "font-src 'self'; img-src 'self' data:; "
+        "connect-src 'self' http://localhost:* http://127.0.0.1:* "
+        "ws://localhost:* ws://127.0.0.1:*; "
+        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": (
+        "accelerometer=(), camera=(), geolocation=(), gyroscope=(), "
+        "magnetometer=(), microphone=(), payment=(), usb=()"
+    ),
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+
+
+def _load_security_headers_from_file(headers_file: Path) -> dict[str, str]:
+    """Parse Cloudflare-style _headers file into a header dictionary."""
+    headers: dict[str, str] = {}
+    if not headers_file.exists():
+        return headers
+    try:
+        content = headers_file.read_text(encoding="utf-8")
+        for line in content.splitlines():
+            line = line.strip()
+            if not line or line.startswith("/*") or line.startswith("#"):
+                continue
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip()] = v.strip()
+    except Exception as exc:
+        logger.warning("Failed to parse headers file %s: %s", headers_file, exc)
+    return headers
+
+
+class SecurityHeadersMiddleware:
+    """ASGI Middleware that injects strict Content-Security-Policy and security headers."""
+
+    def __init__(
+        self,
+        app: Any,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.app = app
+        effective = dict(DEFAULT_SECURITY_HEADERS)
+        if headers:
+            effective.update(headers)
+        self.headers = effective
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                raw_headers = list(message.get("headers", []))
+                existing_names = {k.decode("latin1").lower() for k, v in raw_headers}
+                for h_name, h_val in self.headers.items():
+                    if h_name.lower() not in existing_names:
+                        raw_headers.append((h_name.encode("latin1"), h_val.encode("latin1")))
+                message["headers"] = raw_headers
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
 
 def create_ui_app(
     context: ServerContext | None = None,
@@ -1007,6 +1102,11 @@ def create_ui_app(
         effective_vault = vault_path or Path.cwd()
         context = ServerContext(vault_path=effective_vault, **extra_config)
 
+    ui_path = Path(static_dir) if static_dir else (Path(__file__).parent / "ui")
+    _ensure_static_assets(ui_path)
+
+    file_headers = _load_security_headers_from_file(ui_path / "_headers")
+
     middleware = [
         Middleware(
             CORSMiddleware,
@@ -1020,7 +1120,8 @@ def create_ui_app(
             allow_methods=["GET", "POST", "OPTIONS"],
             allow_headers=["*"],
             allow_credentials=True,
-        )
+        ),
+        Middleware(SecurityHeadersMiddleware, headers=file_headers),
     ]
 
     routes: list[Route | Mount] = [
@@ -1035,9 +1136,6 @@ def create_ui_app(
         Route("/api/search", handle_search, methods=["POST"]),
         Route("/api/query", handle_search, methods=["POST"]),
     ]
-
-    ui_path = Path(static_dir) if static_dir else (Path(__file__).parent / "ui")
-    _ensure_static_assets(ui_path)
 
     routes.append(
         Mount("/", StaticFiles(directory=str(ui_path.resolve()), html=True), name="static")
@@ -1127,6 +1225,8 @@ def run_ui_server(
 
 
 __all__ = [
+    "DEFAULT_SECURITY_HEADERS",
+    "SecurityHeadersMiddleware",
     "create_ui_app",
     "handle_diff",
     "handle_graph",
