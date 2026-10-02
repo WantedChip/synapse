@@ -1,5 +1,16 @@
 """Synapse: A Git-Mediated, Multi-Agent Memory Sidecar for Obsidian."""
 
+from synapse.audit import (
+    AbandonedBranch,
+    ContradictionCandidate,
+    DanglingLink,
+    DecayReport,
+    DecayScanner,
+    OrphanNote,
+    StaleDraft,
+    format_decay_report,
+    scan_decay,
+)
 from synapse.config import SynapseConfig, load_config
 from synapse.ledger import (
     ContextSummarizer,
@@ -108,4 +119,13 @@ __all__ = [
     "LedgerManager",
     "ContextSummarizer",
     "generate_context_brief",
+    "AbandonedBranch",
+    "ContradictionCandidate",
+    "DanglingLink",
+    "DecayReport",
+    "DecayScanner",
+    "OrphanNote",
+    "StaleDraft",
+    "format_decay_report",
+    "scan_decay",
 ]
