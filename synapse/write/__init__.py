@@ -20,6 +20,20 @@ from synapse.write.git_manager import (
     WorktreeError,
     normalize_branch_component,
 )
+from synapse.write.patcher import (
+    AmbiguousMatchError,
+    DiffHunk,
+    PatchApplicationError,
+    PatchError,
+    PatchFormatError,
+    TargetNotFoundError,
+    apply_patch,
+    apply_search_replace,
+    apply_unified_diff,
+    generate_unified_diff,
+    parse_search_replace_blocks,
+    parse_unified_diff,
+)
 from synapse.write.schema import (
     AgentNoteFrontmatter,
     default_created_timestamp,
@@ -43,4 +57,16 @@ __all__ = [
     "SYNAPSE_PROVENANCE_KEYS",
     "format_agent_note",
     "merge_existing_frontmatter",
+    "PatchError",
+    "PatchFormatError",
+    "PatchApplicationError",
+    "AmbiguousMatchError",
+    "TargetNotFoundError",
+    "DiffHunk",
+    "apply_patch",
+    "apply_unified_diff",
+    "apply_search_replace",
+    "generate_unified_diff",
+    "parse_unified_diff",
+    "parse_search_replace_blocks",
 ]
