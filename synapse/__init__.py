@@ -1,7 +1,12 @@
 """Synapse: A Git-Mediated, Multi-Agent Memory Sidecar for Obsidian."""
 
 from synapse.config import SynapseConfig, load_config
-from synapse.ledger import LedgerEvent, LedgerManager
+from synapse.ledger import (
+    ContextSummarizer,
+    LedgerEvent,
+    LedgerManager,
+    generate_context_brief,
+)
 from synapse.models import (
     GraphEdge,
     GraphNode,
@@ -92,4 +97,6 @@ __all__ = [
     "NoteNotFoundError",
     "LedgerEvent",
     "LedgerManager",
+    "ContextSummarizer",
+    "generate_context_brief",
 ]

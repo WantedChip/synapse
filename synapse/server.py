@@ -215,6 +215,30 @@ class ServerContext:
         self.git_manager = GitWorktreeManager(vault_path=self.vault_path)
         return self.git_manager
 
+    def get_context_brief(
+        self,
+        agent_id: str | None = None,
+        session_id: str | None = None,
+        window_hours: int = 24,
+        max_events: int = 30,
+    ) -> str:
+        """
+        Compile recent session ledger activity into a concise Markdown brief.
+
+        Enables newly connected agents to immediately re-hydrate working context
+        without cold starts.
+        """
+        from synapse.ledger.summarizer import generate_context_brief
+
+        return generate_context_brief(
+            agent_id=agent_id,
+            session_id=session_id,
+            window_hours=window_hours,
+            max_events=max_events,
+            ledger=self.ledger,
+            git_manager=self.git_manager,
+        )
+
     def _populate_bm25_from_vector_store(self) -> int:
         """Synchronize BM25 lexical index with all stored chunk records in LanceDB."""
         if self.vector_store.count() == 0:
