@@ -786,6 +786,7 @@ async def handle_resolve_conflict(request: Request) -> JSONResponse:
             {
                 "status": "resolved",
                 "commit": new_head,
+                "branch": clean_branch,
                 "resolved_files": staged_files,
             }
         )

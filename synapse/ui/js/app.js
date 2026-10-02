@@ -20,6 +20,8 @@
     lastMerge: null,
     undoTimeout: null,
     activeFileIndex: 0,
+    inConflict: false,
+    conflictPayload: null,
   };
 
   // DOM Cache
@@ -56,6 +58,9 @@
     btnModeUnified: document.getElementById('btn-mode-unified'),
     frontmatterContainer: document.getElementById('frontmatter-container'),
     diffLines: document.getElementById('diff-lines'),
+
+    // Conflict Viewport
+    conflictStage: document.getElementById('conflict-stage'),
 
     // Right Rail Note Inspector
     metaNoteId: document.getElementById('meta-note-id'),
@@ -287,6 +292,15 @@
     state.selectedIndex = index;
     state.selectedBranch = state.branches[index].branch;
     state.activeFileIndex = 0;
+
+    // Reset conflict stage if previously active
+    if (state.inConflict) {
+      state.inConflict = false;
+      state.conflictPayload = null;
+      if (el.conflictStage) el.conflictStage.classList.add('hidden');
+      if (el.diffStage) el.diffStage.classList.remove('hidden');
+      if (el.provenanceCard) el.provenanceCard.classList.remove('hidden');
+    }
 
     // Update active highlight in queue
     if (el.pendingQueue) {
@@ -564,8 +578,55 @@
         }
       } else if (res.status === 409) {
         announce(`Merge conflict detected on ${branchToMerge}`, 'assertive');
-        alert(`Merge conflict detected on branch '${branchToMerge}'. Automatic fast-forward merge paused.`);
-        if (el.btnMerge) el.btnMerge.disabled = false;
+        state.inConflict = true;
+        state.conflictPayload = data;
+
+        // Transition Center Stage to 3-Way Conflict Resolver
+        if (el.diffStage) el.diffStage.classList.add('hidden');
+        if (el.provenanceCard) el.provenanceCard.classList.add('hidden');
+        if (el.conflictStage) el.conflictStage.classList.remove('hidden');
+
+        // Disable standard merge/reject buttons while conflict resolution is active
+        if (el.btnMerge) el.btnMerge.disabled = true;
+        if (el.btnReject) el.btnReject.disabled = true;
+
+        if (window.ConflictResolver && window.ConflictResolver.initConflict) {
+          window.ConflictResolver.initConflict(data, {
+            container: el.conflictStage,
+            vaultPath: state.vaultPath,
+            onCommitSuccess: (commitResult) => {
+              announce(`Branch ${branchToMerge} conflict resolved and merged to main`, 'polite');
+              showUndoToast(branchToMerge, commitResult.commit);
+
+              state.inConflict = false;
+              state.conflictPayload = null;
+              if (el.conflictStage) el.conflictStage.classList.add('hidden');
+              if (el.diffStage) el.diffStage.classList.remove('hidden');
+              if (el.provenanceCard) el.provenanceCard.classList.remove('hidden');
+
+              // Remove resolved branch from queue
+              state.branches.splice(mergeIndex, 1);
+              updatePendingCounters();
+              renderPendingQueue();
+
+              if (state.branches.length === 0) {
+                renderEmptyState();
+              } else {
+                const nextIndex = mergeIndex < state.branches.length ? mergeIndex : state.branches.length - 1;
+                selectBranch(nextIndex);
+              }
+            },
+            onAbort: () => {
+              state.inConflict = false;
+              state.conflictPayload = null;
+              if (el.conflictStage) el.conflictStage.classList.add('hidden');
+              if (el.diffStage) el.diffStage.classList.remove('hidden');
+              if (el.provenanceCard) el.provenanceCard.classList.remove('hidden');
+              if (el.btnMerge) el.btnMerge.disabled = false;
+              if (el.btnReject) el.btnReject.disabled = false;
+            },
+          });
+        }
       } else {
         throw new Error(data.error || `Merge failed (HTTP ${res.status})`);
       }
@@ -973,6 +1034,16 @@
       // Ignore single-keystroke review shortcuts when focus is inside text inputs/textareas
       const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
       if (activeTag === 'input' || activeTag === 'textarea' || document.activeElement.isContentEditable) {
+        return;
+      }
+
+      // If in conflict resolution mode, guard review shortcuts and handle Esc
+      if (state.inConflict) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          const btnAbort = document.getElementById('conflict-btn-abort');
+          if (btnAbort) btnAbort.click();
+        }
         return;
       }
 
