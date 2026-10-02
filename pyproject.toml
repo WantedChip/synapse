@@ -70,6 +70,8 @@ module = [
     "rank_bm25",
     "mcp",
     "mcp.*",
+    "git",
+    "git.*",
 ]
 ignore_missing_imports = true
 

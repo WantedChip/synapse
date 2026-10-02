@@ -11,6 +11,12 @@ from synapse.models import (
 )
 from synapse.server import ServerContext, server
 from synapse.tools import get_graph_context, get_note, register_read_tools, search_vault
+from synapse.write import (
+    GitManager,
+    GitWorktreeManager,
+    VaultNotGitRepositoryError,
+    WorktreeError,
+)
 
 __version__ = "0.1.0"
 
@@ -30,4 +36,8 @@ __all__ = [
     "get_note",
     "register_read_tools",
     "search_vault",
+    "GitManager",
+    "GitWorktreeManager",
+    "VaultNotGitRepositoryError",
+    "WorktreeError",
 ]
