@@ -12,6 +12,7 @@ Exposes:
 from __future__ import annotations
 
 import logging
+from datetime import UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -23,7 +24,12 @@ from synapse.graph.traverse import expand_subgraph
 from synapse.indexer.frontmatter import parse_frontmatter
 from synapse.retrieval.hybrid import hybrid_search
 from synapse.storage.graph_store import _normalize_path
-from synapse.write.git_manager import GitManagerError, VaultNotGitRepositoryError
+from synapse.tools.interceptors import audit_logged_execution
+from synapse.write.git_manager import (
+    GitManagerError,
+    VaultNotGitRepositoryError,
+    normalize_branch_component,
+)
 from synapse.write.patcher import PatchError
 from synapse.write.proposer import NoteProposer
 
@@ -172,9 +178,54 @@ class ProposeEditResult(BaseModel):
     )
 
 
+class ListPendingParams(BaseModel):
+    """Validated input parameters for list_pending MCP meta tool."""
+
+    agent_id: str | None = Field(default=None, description="Optional agent ID filter")
+    session_id: str | None = Field(default=None, description="Optional session ID filter")
+
+
+class PendingBranchInfo(BaseModel):
+    """Structured information about an unmerged agent session branch awaiting review."""
+
+    branch: str = Field(description="Full git branch name (agent/{agent_id}/{session_id})")
+    agent_id: str = Field(description="Agent identifier")
+    session_id: str = Field(description="Session identifier")
+    author: str = Field(description="Author name and email from tip commit")
+    timestamp: str = Field(description="ISO 8601 UTC timestamp of latest commit")
+    commit_sha: str = Field(description="40-character commit hexsha")
+    commit_message: str = Field(description="Commit message of latest commit")
+    modified_files: list[str] = Field(
+        default_factory=list, description="List of modified file paths"
+    )
+    diff_summary: str = Field(description="Diff shortstat or summary of changes")
+    files_changed: int = Field(default=0, description="Total number of files changed")
+    insertions: int = Field(default=0, description="Total line insertions")
+    deletions: int = Field(default=0, description="Total line deletions")
+
+
+class SessionLogParams(BaseModel):
+    """Validated input parameters for session_log MCP meta tool."""
+
+    agent_id: str | None = Field(default=None, description="Optional agent ID filter")
+    session_id: str | None = Field(default=None, description="Optional session ID filter")
+    limit: int = Field(default=20, ge=1, description="Maximum number of recent events to return")
+
+
+class SessionLogResult(BaseModel):
+    """Structured result payload from session_log MCP meta tool."""
+
+    summary_markdown: str = Field(description="Compact Markdown summary of recent session activity")
+    recent_events: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="List of raw event records for deep inspection",
+    )
+
+
 # Execution Implementations
 
 
+@audit_logged_execution("search_vault")
 def execute_search_vault(
     context: ServerContext,
     query: str,
@@ -299,6 +350,7 @@ def _resolve_note_file(vault_path: Path, note_path: str) -> tuple[Path, str]:
     return target, norm_rel
 
 
+@audit_logged_execution("get_note")
 def execute_get_note(
     context: ServerContext,
     note_path: str,
@@ -339,6 +391,7 @@ def execute_get_note(
     return result.model_dump()
 
 
+@audit_logged_execution("get_graph_context")
 def execute_get_graph_context(
     context: ServerContext,
     note_path: str,
@@ -472,6 +525,7 @@ def execute_get_graph_context(
     return result.model_dump()
 
 
+@audit_logged_execution("capture_thought")
 def execute_capture_thought(
     context: ServerContext,
     title: str,
@@ -534,6 +588,7 @@ def execute_capture_thought(
         raise ToolExecutionError(f"Git operation failed: {e}") from e
 
 
+@audit_logged_execution("propose_edit")
 def execute_propose_edit(
     context: ServerContext,
     note_path: str,
@@ -593,6 +648,195 @@ def execute_propose_edit(
         raise VaultGitError(str(e)) from e
     except GitManagerError as e:
         raise ToolExecutionError(f"Git operation failed: {e}") from e
+
+
+@audit_logged_execution("list_pending")
+def execute_list_pending(
+    context: ServerContext,
+    agent_id: str | None = None,
+    session_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    List all active unmerged agent session branches awaiting review in the shadow worktree.
+
+    Args:
+        context: Active ServerContext coordinator.
+        agent_id: Optional filter for branches created by a specific agent.
+        session_id: Optional filter for branches from a specific session.
+
+    Returns:
+        Structured list of dictionaries matching PendingBranchInfo.
+    """
+    git_mgr = context.git_manager
+    if git_mgr is None:
+        try:
+            git_mgr = context.get_git_manager()
+        except VaultNotGitRepositoryError as e:
+            raise VaultGitError(str(e)) from e
+        except Exception as e:
+            raise VaultGitError(f"Failed to access Git worktree manager: {e}") from e
+
+    if not git_mgr.has_commits():
+        return []
+
+    base_branch = git_mgr.get_default_branch()
+    try:
+        base_commit = git_mgr.primary_repo.commit(base_branch)
+    except Exception as e:
+        logger.warning("Could not resolve base branch '%s': %s", base_branch, e)
+        return []
+
+    candidate_branches = git_mgr.list_session_branches(agent_id=agent_id)
+    pending_list: list[dict[str, Any]] = []
+
+    for branch_name in candidate_branches:
+        parts = branch_name.split("/")
+        if len(parts) < 3 or parts[0] != "agent":
+            continue
+
+        b_agent_id = parts[1]
+        b_session_id = "/".join(parts[2:])
+
+        if agent_id is not None:
+            norm_agent = normalize_branch_component(agent_id)
+            if b_agent_id != norm_agent and b_agent_id != agent_id:
+                continue
+
+        if session_id is not None:
+            norm_session = normalize_branch_component(session_id)
+            if b_session_id != norm_session and b_session_id != session_id:
+                continue
+
+        try:
+            branch_commit = git_mgr.primary_repo.commit(branch_name)
+        except Exception as e:
+            logger.warning("Could not resolve branch '%s': %s", branch_name, e)
+            continue
+
+        try:
+            if git_mgr.primary_repo.is_ancestor(branch_commit, base_commit):
+                continue
+        except Exception:
+            pass
+
+        try:
+            diff_names = git_mgr.primary_repo.git.diff(
+                "--name-only", base_branch, branch_name
+            ).splitlines()
+            modified_files = [f.strip() for f in diff_names if f.strip()]
+        except Exception as e:
+            logger.warning("Failed to get modified files for %s: %s", branch_name, e)
+            modified_files = []
+
+        insertions = 0
+        deletions = 0
+        diff_summary = ""
+        try:
+            numstat = git_mgr.primary_repo.git.diff("--numstat", base_branch, branch_name).strip()
+            for line in numstat.splitlines():
+                p = line.split("\t")
+                if len(p) >= 2:
+                    if p[0].isdigit():
+                        insertions += int(p[0])
+                    if p[1].isdigit():
+                        deletions += int(p[1])
+
+            shortstat = git_mgr.primary_repo.git.diff(
+                "--shortstat", base_branch, branch_name
+            ).strip()
+            if shortstat:
+                diff_summary = shortstat
+            else:
+                fc = len(modified_files)
+                f_str = f"{fc} file changed" if fc == 1 else f"{fc} files changed"
+                diff_summary = f"{f_str}, {insertions} insertions(+), {deletions} deletions(-)"
+        except Exception as e:
+            logger.warning("Failed to get diff stats for %s: %s", branch_name, e)
+            fc = len(modified_files)
+            f_str = f"{fc} file changed" if fc == 1 else f"{fc} files changed"
+            diff_summary = f"{f_str}, {insertions} insertions(+), {deletions} deletions(-)"
+
+        author_name = branch_commit.author.name or b_agent_id
+        author_email = branch_commit.author.email
+        author_str = f"{author_name} <{author_email}>" if author_email else author_name
+
+        dt = branch_commit.authored_datetime
+        if dt.tzinfo is None:
+            ts_str = dt.replace(tzinfo=UTC).isoformat()
+        else:
+            ts_str = dt.astimezone(UTC).isoformat()
+
+        raw_msg = branch_commit.message
+        if isinstance(raw_msg, bytes):
+            commit_msg_str = raw_msg.decode("utf-8", errors="replace").strip()
+        else:
+            commit_msg_str = str(raw_msg or "").strip()
+
+        info = PendingBranchInfo(
+            branch=branch_name,
+            agent_id=b_agent_id,
+            session_id=b_session_id,
+            author=author_str,
+            timestamp=ts_str,
+            commit_sha=branch_commit.hexsha,
+            commit_message=commit_msg_str,
+            modified_files=modified_files,
+            diff_summary=diff_summary,
+            files_changed=len(modified_files),
+            insertions=insertions,
+            deletions=deletions,
+        )
+        pending_list.append(info.model_dump())
+
+    return pending_list
+
+
+@audit_logged_execution("session_log")
+def execute_session_log(
+    context: ServerContext,
+    agent_id: str | None = None,
+    session_id: str | None = None,
+    limit: int = 20,
+    window_hours: int = 24,
+) -> dict[str, Any]:
+    """
+    Execute session_log: compile context brief and retrieve recent ledger events.
+
+    Args:
+        context: Active ServerContext coordinator.
+        agent_id: Optional agent ID filter.
+        session_id: Optional session ID filter.
+        limit: Maximum number of recent events to return (default: 20).
+        window_hours: Time window in hours for context brief (default: 24).
+
+    Returns:
+        Structured result dict matching SessionLogResult.
+    """
+    from synapse.ledger.summarizer import generate_context_brief
+
+    summary_markdown = generate_context_brief(
+        agent_id=agent_id,
+        session_id=session_id,
+        window_hours=window_hours,
+        max_events=limit,
+        ledger=context.ledger,
+        git_manager=context.git_manager,
+    )
+
+    events = context.ledger.get_latest_events(
+        agent_id=agent_id,
+        session_id=session_id,
+        limit=limit,
+        chronological=True,
+        include_archived=True,
+    )
+    raw_events = [ev.model_dump(mode="json") for ev in events]
+
+    result = SessionLogResult(
+        summary_markdown=summary_markdown,
+        recent_events=raw_events,
+    )
+    return result.model_dump()
 
 
 # Context Management and Tool Registration
@@ -826,6 +1070,79 @@ def register_write_tools(server: MCPServer, context: ServerContext | None = None
     cast(Any, server)._synapse_write_tools_registered = True
 
 
+def register_meta_tools(server: MCPServer, context: ServerContext | None = None) -> None:
+    """
+    Attach meta MCP tools (list_pending, session_log) to an MCPServer.
+
+    Args:
+        server: FastMCP / MCPServer instance to register tools on.
+        context: Optional ServerContext instance coordinating application state.
+    """
+    if context is not None:
+        cast(Any, server)._synapse_context = context
+        set_current_context(context)
+
+    # Avoid duplicate tool registrations on the same MCPServer
+    if getattr(server, "_synapse_meta_tools_registered", False):
+        return
+
+    @server.tool(
+        name="list_pending",
+        description=(
+            "List unmerged agent session branches awaiting human review in the vault. "
+            "Returns structured branch metadata including author, timestamp, modified files, "
+            "and diff statistics."
+        ),
+    )
+    def list_pending_tool(
+        agent_id: str | None = None,
+        session_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        List unmerged agent session branches in the shadow worktree awaiting review.
+
+        Args:
+            agent_id: Optional filter for branches created by a specific agent.
+            session_id: Optional filter for branches from a specific session.
+
+        Returns:
+            List of dictionaries with branch, agent_id, session_id, author, timestamp,
+            commit_sha, commit_message, modified_files, diff_summary, files_changed,
+            insertions, and deletions.
+        """
+        ctx = _resolve_context(server, context)
+        return execute_list_pending(ctx, agent_id=agent_id, session_id=session_id)
+
+    @server.tool(
+        name="session_log",
+        description=(
+            "Retrieve session ledger activity and cold-start context brief. "
+            "Returns a compact Markdown overview (<500 tokens) and recent granular event records "
+            "for deep operational inspection."
+        ),
+    )
+    def session_log_tool(
+        agent_id: str | None = None,
+        session_id: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """
+        Retrieve session activity summary and recent raw event history.
+
+        Args:
+            agent_id: Optional filter for events by a specific agent.
+            session_id: Optional filter for events from a specific session.
+            limit: Maximum number of recent events to return (default: 20).
+
+        Returns:
+            Dictionary containing summary_markdown and recent_events list.
+        """
+        ctx = _resolve_context(server, context)
+        return execute_session_log(ctx, agent_id=agent_id, session_id=session_id, limit=limit)
+
+    cast(Any, server)._synapse_meta_tools_registered = True
+
+
 # Standalone / direct call wrappers
 
 
@@ -905,34 +1222,64 @@ def propose_edit(
     )
 
 
+def list_pending(
+    agent_id: str | None = None,
+    session_id: str | None = None,
+    context: ServerContext | None = None,
+) -> list[dict[str, Any]]:
+    """Standalone/direct invocation of list_pending."""
+    ctx = _resolve_context(context=context)
+    return execute_list_pending(ctx, agent_id=agent_id, session_id=session_id)
+
+
+def session_log(
+    agent_id: str | None = None,
+    session_id: str | None = None,
+    limit: int = 20,
+    context: ServerContext | None = None,
+) -> dict[str, Any]:
+    """Standalone/direct invocation of session_log."""
+    ctx = _resolve_context(context=context)
+    return execute_session_log(ctx, agent_id=agent_id, session_id=session_id, limit=limit)
+
+
 __all__ = [
     "CaptureThoughtParams",
     "CaptureThoughtResult",
     "GetGraphContextParams",
     "GetNoteParams",
     "GraphContextResult",
+    "ListPendingParams",
     "NoteContentResult",
     "NoteNotFoundError",
     "PatchToolError",
     "PathTraversalError",
+    "PendingBranchInfo",
     "ProposeEditParams",
     "ProposeEditResult",
     "SearchResultItem",
     "SearchVaultParams",
+    "SessionLogParams",
+    "SessionLogResult",
     "ToolExecutionError",
     "VaultGitError",
     "capture_thought",
     "execute_capture_thought",
     "execute_get_graph_context",
     "execute_get_note",
+    "execute_list_pending",
     "execute_propose_edit",
     "execute_search_vault",
+    "execute_session_log",
     "get_current_context",
     "get_graph_context",
     "get_note",
+    "list_pending",
     "propose_edit",
+    "register_meta_tools",
     "register_read_tools",
     "register_write_tools",
     "search_vault",
+    "session_log",
     "set_current_context",
 ]

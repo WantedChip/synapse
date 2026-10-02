@@ -196,10 +196,17 @@ class ServerContext:
         if mcp_server is not None:
             self.mcp_server = mcp_server
             cast(Any, self.mcp_server)._synapse_context = self
-            from synapse.tools.definitions import register_read_tools, register_write_tools
+            from synapse.tools.definitions import (
+                register_meta_tools,
+                register_read_tools,
+                register_write_tools,
+            )
+            from synapse.tools.interceptors import install_audit_interceptor
 
             register_read_tools(self.mcp_server, self)
             register_write_tools(self.mcp_server, self)
+            register_meta_tools(self.mcp_server, self)
+            install_audit_interceptor(self.mcp_server, self)
         else:
             self.mcp_server = create_mcp_server(self)
 
@@ -410,11 +417,18 @@ def create_mcp_server(context: ServerContext | None = None) -> MCPServer:
             "watcher_running": ctx.watcher.is_running if ctx.watcher else False,
         }
 
-    # Register read and write MCP tools
-    from synapse.tools.definitions import register_read_tools, register_write_tools
+    # Register read, write, and meta MCP tools
+    from synapse.tools.definitions import (
+        register_meta_tools,
+        register_read_tools,
+        register_write_tools,
+    )
+    from synapse.tools.interceptors import install_audit_interceptor
 
     register_read_tools(server, context)
     register_write_tools(server, context)
+    register_meta_tools(server, context)
+    install_audit_interceptor(server, context)
 
     return server
 
