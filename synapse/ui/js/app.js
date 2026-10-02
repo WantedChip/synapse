@@ -68,6 +68,7 @@
     metaSourceAgent: document.getElementById('meta-source-agent'),
     metaConfidence: document.getElementById('meta-confidence'),
     metaNoteTags: document.getElementById('meta-note-tags'),
+    metaNoteSummary: document.getElementById('meta-note-summary'),
 
     // Bottom Status Tray
     trayHeadSha: document.getElementById('tray-head-sha'),
@@ -354,6 +355,16 @@
 
       renderActiveDiff();
       updateRightRailMetadata(data);
+
+      // Trigger topological knowledge graph visualization
+      const files = data.files && data.files.length > 0
+        ? data.files
+        : [{ path: (data.modified_files && data.modified_files[0]) || '' }];
+      const activeFile = files[state.activeFileIndex] || files[0];
+      const activeNotePath = (activeFile && activeFile.path) || (data.modified_files && data.modified_files[0]);
+      if (activeNotePath && window.GraphExplorer && window.GraphExplorer.loadGraphForNote) {
+        window.GraphExplorer.loadGraphForNote(activeNotePath, 2);
+      }
     } catch (err) {
       console.error('Error fetching diff:', err);
       if (el.diffLines) {
@@ -526,6 +537,11 @@
     if (el.metaSourceAgent) el.metaSourceAgent.textContent = '—';
     if (el.metaConfidence) el.metaConfidence.textContent = '—';
     if (el.metaNoteTags) el.metaNoteTags.textContent = '—';
+    if (el.metaNoteSummary) el.metaNoteSummary.textContent = '—';
+
+    if (window.GraphExplorer && window.GraphExplorer.loadGraphForNote) {
+      window.GraphExplorer.loadGraphForNote(null);
+    }
   }
 
   /**
@@ -1075,10 +1091,46 @@
     });
   }
 
+  /**
+   * Handle node selection from Topological Knowledge Graph.
+   */
+  function handleGraphNodeSelect(node) {
+    if (!node) return;
+    if (el.metaNoteId) el.metaNoteId.textContent = (node.frontmatter && node.frontmatter.id) || node.id || '—';
+    if (el.metaNoteStatus) el.metaNoteStatus.textContent = node.status || (node.frontmatter && node.frontmatter.status) || 'draft';
+    if (el.metaSourceAgent) el.metaSourceAgent.textContent = (node.frontmatter && node.frontmatter.source_agent) || 'agent';
+    if (el.metaConfidence) el.metaConfidence.textContent = (node.frontmatter && node.frontmatter.confidence) || 'high';
+
+    const tags = (node.tags && node.tags.length) ? node.tags : (node.frontmatter && node.frontmatter.tags);
+    if (el.metaNoteTags) {
+      el.metaNoteTags.textContent = Array.isArray(tags) ? tags.join(', ') : (tags || '—');
+    }
+
+    if (el.metaNoteSummary) {
+      const summaryText = (node.frontmatter && (node.frontmatter.summary || node.frontmatter.description)) ||
+                          node.title || node.id;
+      el.metaNoteSummary.textContent = summaryText;
+    }
+  }
+
   // Initialization
   async function init() {
     setupEventListeners();
     setDiffMode(state.diffMode);
+
+    if (window.GraphExplorer && window.GraphExplorer.init) {
+      window.GraphExplorer.init({
+        canvas: document.getElementById('graph-canvas'),
+        viewport: document.getElementById('graph-viewport'),
+        emptyBadge: document.getElementById('graph-empty-badge'),
+        legend: document.getElementById('graph-legend'),
+        onNodeSelect: handleGraphNodeSelect,
+        onNodeDoubleClick: (node) => {
+          console.log('Topological graph re-centered on:', node.id);
+        },
+      });
+    }
+
     await fetchServerStatus();
     await fetchPendingBranches();
     console.log('Synapse Review Cockpit client router initialized.');

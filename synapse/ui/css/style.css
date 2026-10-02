@@ -1229,6 +1229,23 @@ code, kbd, samp, pre {
   color: var(--text-secondary);
 }
 
+.meta-summary-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.meta-val-summary {
+  font-family: var(--font-body);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
 .backlinks-list {
   list-style: none;
   display: flex;
@@ -1239,6 +1256,7 @@ code, kbd, samp, pre {
 .backlink-item {
   display: flex;
   align-items: center;
+  gap: var(--space-1);
   padding: 4px var(--space-2);
   border-radius: var(--radius-micro);
   font-size: var(--type-caption-size);
@@ -1252,6 +1270,20 @@ code, kbd, samp, pre {
 .backlink-item:hover {
   background-color: var(--bg-surface-hover);
   color: var(--accent-synapse);
+  border-color: var(--accent-synapse);
+}
+
+.backlink-direction {
+  font-family: var(--font-mono);
+  color: var(--accent-synapse);
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.backlink-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Graph Canvas Container */
@@ -1269,6 +1301,37 @@ code, kbd, samp, pre {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+.graph-empty-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  background-color: var(--git-staged-bg);
+  border: 1px solid var(--git-staged-border);
+  border-radius: var(--radius-micro);
+  padding: 6px var(--space-2);
+  color: var(--git-staged-text);
+  font-family: var(--font-body);
+  font-size: 11px;
+  line-height: 15px;
+  text-align: center;
+  z-index: 2;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+.graph-empty-badge code {
+  font-family: var(--font-mono);
+  background-color: rgba(0, 0, 0, 0.4);
+  padding: 1px 4px;
+  border-radius: 2px;
+  color: var(--accent-synapse);
+}
+
+.graph-empty-badge.hidden {
+  display: none;
 }
 
 .graph-overlay-hint {

@@ -28,6 +28,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from synapse.graph.traverse import expand_subgraph
+from synapse.models import GraphNode
 from synapse.retrieval.hybrid import hybrid_search
 from synapse.server import ServerContext, setup_logging, setup_signal_handlers
 from synapse.storage.graph_store import _normalize_path
@@ -795,6 +796,19 @@ async def handle_resolve_conflict(request: Request) -> JSONResponse:
         return JSONResponse({"error": f"Conflict resolution failed: {e}"}, status_code=500)
 
 
+def _extract_node_tags(n: GraphNode) -> list[str]:
+    """Safely extract tags list from node attributes or frontmatter dictionary."""
+    if n.tags:
+        return list(n.tags)
+    if isinstance(n.frontmatter, dict) and "tags" in n.frontmatter:
+        val = n.frontmatter["tags"]
+        if isinstance(val, list):
+            return [str(t) for t in val]
+        if isinstance(val, str):
+            return [val]
+    return []
+
+
 async def handle_graph(request: Request) -> JSONResponse:
     """GET /api/graph?note={path}&depth={k}: Returns graph nodes and edges for D3 canvas."""
     context: ServerContext = request.app.state.context
@@ -806,9 +820,17 @@ async def handle_graph(request: Request) -> JSONResponse:
         depth = 2
 
     if note_path and note_path.strip():
+        clean_note = note_path.strip()
+        target_seed = clean_note
+        if context.graph_store.get_node(clean_note) is None:
+            if not clean_note.endswith(".md") and context.graph_store.get_node(f"{clean_note}.md"):
+                target_seed = f"{clean_note}.md"
+            elif clean_note.endswith(".md") and context.graph_store.get_node(clean_note[:-3]):
+                target_seed = clean_note[:-3]
+
         subgraph = expand_subgraph(
             graph_store=context.graph_store,
-            seed_notes=[note_path.strip()],
+            seed_notes=[target_seed],
             max_depth=depth,
         )
         nodes_data = [
@@ -817,6 +839,8 @@ async def handle_graph(request: Request) -> JSONResponse:
                 "title": n.title,
                 "status": n.status,
                 "mtime": n.mtime,
+                "tags": _extract_node_tags(n),
+                "path": n.path or n.id,
                 "frontmatter": n.frontmatter,
             }
             for n in subgraph.nodes
@@ -840,6 +864,8 @@ async def handle_graph(request: Request) -> JSONResponse:
                 "title": n.title,
                 "status": n.status,
                 "mtime": n.mtime,
+                "tags": _extract_node_tags(n),
+                "path": n.path or n.id,
                 "frontmatter": n.frontmatter,
             }
             for n in all_nodes

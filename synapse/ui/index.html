@@ -196,6 +196,10 @@
               <span class="meta-key">Tags</span>
               <span class="meta-val" id="meta-note-tags">—</span>
             </div>
+            <div class="meta-row meta-summary-row" id="meta-summary-row">
+              <span class="meta-key">Summary</span>
+              <span class="meta-val meta-val-summary" id="meta-note-summary">—</span>
+            </div>
           </div>
         </section>
 
@@ -218,6 +222,9 @@
           </div>
           <div class="graph-viewport" id="graph-viewport">
             <canvas id="graph-canvas" width="288" height="240" aria-label="Interactive Wikilink Knowledge Graph"></canvas>
+            <div class="graph-empty-badge hidden" id="graph-empty-badge">
+              Isolated note — propose wikilinks with <code>capture_thought</code>
+            </div>
             <div class="graph-overlay-hint">Drag to pin • Click to inspect • Double-click to center</div>
           </div>
         </section>
@@ -336,6 +343,7 @@
 
   <script src="/js/diff.js"></script>
   <script src="/js/conflict.js"></script>
+  <script src="/js/graph.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>
