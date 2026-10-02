@@ -7,15 +7,32 @@ enabling branch-per-session lifecycles without touching the active vault working
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
+import tempfile
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
 
 import git
+
+logger = logging.getLogger(__name__)
+
+_vault_locks: dict[str, threading.RLock] = {}
+_vault_locks_guard = threading.Lock()
+
+
+def _get_vault_lock(vault_path: Path) -> threading.RLock:
+    """Retrieve or create a reentrant lock mapped to the normalized vault path."""
+    key = str(vault_path.resolve())
+    with _vault_locks_guard:
+        if key not in _vault_locks:
+            _vault_locks[key] = threading.RLock()
+        return _vault_locks[key]
 
 
 class GitManagerError(Exception):
@@ -36,6 +53,184 @@ class BranchNotFoundError(GitManagerError):
 
 class InvalidBranchNameError(GitManagerError):
     """Raised when a generated or provided branch name is invalid."""
+
+
+class MergeConflictError(GitManagerError):
+    """Raised when a session branch cannot be cleanly merged due to conflicts or divergence."""
+
+    def __init__(
+        self,
+        message: str,
+        conflicts: list[dict[str, Any]] | None = None,
+        branch: str | None = None,
+        base_branch: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.conflicts: list[dict[str, Any]] = conflicts or []
+        self.branch: str | None = branch
+        self.base_branch: str | None = base_branch
+
+
+def _get_raw_error_stdout(e: git.exc.GitCommandError) -> str:
+    """Extract raw stdout string from GitCommandError across platforms."""
+    if len(e.args) > 3 and isinstance(e.args[3], (bytes, str)):
+        val = e.args[3]
+        return val.decode("utf-8", errors="replace") if isinstance(val, bytes) else str(val)
+    s = str(e.stdout or "")
+    if s.startswith("\n  stdout: '") and s.endswith("'"):
+        return s[len("\n  stdout: '") : -1]
+    return s
+
+
+def _parse_conflict_text(conflict_content: str) -> list[dict[str, Any]]:
+    """Parse a file with git conflict markers into structured hunks."""
+    hunks: list[dict[str, Any]] = []
+    lines = conflict_content.splitlines(keepends=True)
+    in_conflict = False
+    in_theirs = False
+    ours_buf: list[str] = []
+    theirs_buf: list[str] = []
+    clean_buf: list[str] = []
+
+    for line in lines:
+        if line.startswith("<<<<<<<"):
+            if clean_buf:
+                hunks.append({"type": "clean", "content": "".join(clean_buf)})
+                clean_buf = []
+            in_conflict = True
+            in_theirs = False
+            ours_buf = []
+            theirs_buf = []
+        elif line.startswith("=======") and in_conflict:
+            in_theirs = True
+        elif line.startswith(">>>>>>>") and in_conflict:
+            hunks.append(
+                {
+                    "type": "conflict",
+                    "ours": "".join(ours_buf),
+                    "theirs": "".join(theirs_buf),
+                }
+            )
+            in_conflict = False
+            in_theirs = False
+            ours_buf = []
+            theirs_buf = []
+        else:
+            if in_conflict:
+                if in_theirs:
+                    theirs_buf.append(line)
+                else:
+                    ours_buf.append(line)
+            else:
+                clean_buf.append(line)
+
+    if clean_buf:
+        hunks.append({"type": "clean", "content": "".join(clean_buf)})
+
+    return hunks
+
+
+def _find_conflicts_and_hunks(
+    primary_repo: git.Repo,
+    base_branch: str,
+    branch_name: str,
+) -> list[dict[str, Any]]:
+    """Detect merge conflicts between base_branch and branch_name and return structured hunks."""
+    conflicts: list[dict[str, Any]] = []
+    stages: dict[str, dict[int, str]] = {}
+
+    try:
+        primary_repo.git.merge_tree("--write-tree", base_branch, branch_name)
+        return []
+    except git.exc.GitCommandError as e:
+        stdout = _get_raw_error_stdout(e)
+        for line in stdout.splitlines():
+            line_str = line.strip()
+            m = re.match(r"^\d+\s+([0-9a-fA-F]+)\s+([123])\t(.*)$", line_str)
+            if m:
+                sha = m.group(1)
+                stage_num = int(m.group(2))
+                fname = m.group(3).strip()
+                stages.setdefault(fname, {})[stage_num] = sha
+
+        conflict_files = set(stages.keys())
+        for m in re.finditer(r"CONFLICT\s*\([^)]*\):\s*Merge conflict in\s+(.*)", stdout):
+            conflict_files.add(m.group(1).strip())
+
+        for file_path in sorted(conflict_files):
+            file_stages = stages.get(file_path, {})
+            base_sha = file_stages.get(1)
+            our_sha = file_stages.get(2)
+            their_sha = file_stages.get(3)
+
+            base_text = ""
+            our_text = ""
+            their_text = ""
+
+            try:
+                if base_sha:
+                    base_text = primary_repo.git.cat_file("-p", base_sha)
+                if our_sha:
+                    our_text = primary_repo.git.cat_file("-p", our_sha)
+                elif primary_repo.working_tree_dir:
+                    p = Path(primary_repo.working_tree_dir) / file_path
+                    if p.is_file():
+                        our_text = p.read_text(encoding="utf-8", errors="replace")
+                if their_sha:
+                    their_text = primary_repo.git.cat_file("-p", their_sha)
+                else:
+                    their_text = primary_repo.git.show(f"{branch_name}:{file_path}")
+            except Exception as read_err:
+                logger.warning(
+                    f"Error reading blob content for conflicted file {file_path}: {read_err}"
+                )
+
+            conflict_content = ""
+            try:
+                with tempfile.TemporaryDirectory() as td:
+                    b_file = Path(td) / "base"
+                    o_file = Path(td) / "ours"
+                    t_file = Path(td) / "theirs"
+                    b_file.write_text(base_text, encoding="utf-8")
+                    o_file.write_text(our_text, encoding="utf-8")
+                    t_file.write_text(their_text, encoding="utf-8")
+                    try:
+                        g = git.Git(td)
+                        conflict_content = g.merge_file(
+                            "-p",
+                            "-L",
+                            base_branch,
+                            "-L",
+                            "base",
+                            "-L",
+                            branch_name,
+                            str(o_file),
+                            str(b_file),
+                            str(t_file),
+                        )
+                    except git.exc.GitCommandError as mf_err:
+                        conflict_content = _get_raw_error_stdout(mf_err)
+            except Exception as mf_e:
+                logger.warning(f"Error generating merge-file for {file_path}: {mf_e}")
+                conflict_content = (
+                    f"<<<<<<< {base_branch}\n{our_text}\n"
+                    f"=======\n{their_text}\n"
+                    f">>>>>>> {branch_name}\n"
+                )
+
+            parsed_hunks = _parse_conflict_text(conflict_content)
+            conflicts.append(
+                {
+                    "file": file_path,
+                    "conflict_content": conflict_content,
+                    "hunks": parsed_hunks,
+                    "base_content": base_text,
+                    "our_content": our_text,
+                    "their_content": their_text,
+                }
+            )
+
+    return conflicts
 
 
 def normalize_branch_component(component: str) -> str:
@@ -114,12 +309,18 @@ class GitWorktreeManager:
         self._default_branch = default_branch
         self._primary_repo: git.Repo | None = None
         self._worktree_repo: git.Repo | None = None
+        self._lock = _get_vault_lock(self._vault_path)
 
         # Verify or initialize git in primary vault
         self._init_primary_repo(allow_init=allow_init)
 
         # Ensure .synapse/ is ignored in the primary vault .gitignore
         self.ensure_gitignore()
+
+    @property
+    def lock(self) -> threading.RLock:
+        """Return the reentrant synchronization lock for this vault's worktree operations."""
+        return self._lock
 
     def _init_primary_repo(self, allow_init: bool = False) -> None:
         """Verify that the vault has a valid git repository or optionally initialize one."""
@@ -258,63 +459,64 @@ class GitWorktreeManager:
         Raises:
             WorktreeError: If provisioning or opening the worktree fails.
         """
-        # If we already have a cached healthy Repo instance and not forcing repair
-        if not force_repair and self._worktree_repo is not None:
-            try:
-                # Quick health check
-                _ = self._worktree_repo.git_dir
-                if self._worktree_path.exists():
-                    return self._worktree_repo
-            except Exception:
-                self._worktree_repo = None
+        with self._lock:
+            # If we already have a cached healthy Repo instance and not forcing repair
+            if not force_repair and self._worktree_repo is not None:
+                try:
+                    # Quick health check
+                    _ = self._worktree_repo.git_dir
+                    if self._worktree_path.exists():
+                        return self._worktree_repo
+                except Exception:
+                    self._worktree_repo = None
 
-        # Check if the directory exists on disk and is a valid git worktree
-        if not force_repair and self._worktree_path.exists():
+            # Check if the directory exists on disk and is a valid git worktree
+            if not force_repair and self._worktree_path.exists():
+                try:
+                    wt_repo = git.Repo(str(self._worktree_path))
+                    # Verify git directory
+                    if wt_repo.git_dir:
+                        self._worktree_repo = wt_repo
+                        return wt_repo
+                except (git.exc.InvalidGitRepositoryError, git.exc.NoSuchPathError):
+                    # Worktree directory exists but is corrupted or not a valid git worktree
+                    pass
+
+            # Cleanup and provision
+            self._cleanup_worktree_dir()
+
             try:
+                # Prune any stale worktree registrations in the primary repo
+                self.primary_repo.git.worktree("prune")
+            except git.exc.GitCommandError as e:
+                raise WorktreeError(f"Failed to prune stale git worktrees: {e}") from e
+
+            # Ensure parent directory exists (<vault>/.synapse)
+            self._worktree_path.parent.mkdir(parents=True, exist_ok=True)
+
+            try:
+                if self.has_commits():
+                    # Attach worktree in detached HEAD mode to prevent locking any local branch
+                    self.primary_repo.git.worktree(
+                        "add",
+                        "--detach",
+                        str(self._worktree_path),
+                    )
+                else:
+                    # Repo has no commits yet: create worktree with unborn orphan branch
+                    self.primary_repo.git.worktree(
+                        "add",
+                        "--orphan",
+                        str(self._worktree_path),
+                    )
+
                 wt_repo = git.Repo(str(self._worktree_path))
-                # Verify git directory
-                if wt_repo.git_dir:
-                    self._worktree_repo = wt_repo
-                    return wt_repo
-            except (git.exc.InvalidGitRepositoryError, git.exc.NoSuchPathError):
-                # Worktree directory exists but is corrupted or not a valid git worktree
-                pass
-
-        # Cleanup and provision
-        self._cleanup_worktree_dir()
-
-        try:
-            # Prune any stale worktree registrations in the primary repo
-            self.primary_repo.git.worktree("prune")
-        except git.exc.GitCommandError as e:
-            raise WorktreeError(f"Failed to prune stale git worktrees: {e}") from e
-
-        # Ensure parent directory exists (<vault>/.synapse)
-        self._worktree_path.parent.mkdir(parents=True, exist_ok=True)
-
-        try:
-            if self.has_commits():
-                # Attach worktree in detached HEAD mode to prevent locking any local branch
-                self.primary_repo.git.worktree(
-                    "add",
-                    "--detach",
-                    str(self._worktree_path),
-                )
-            else:
-                # Repo has no commits yet: create worktree with unborn orphan branch
-                self.primary_repo.git.worktree(
-                    "add",
-                    "--orphan",
-                    str(self._worktree_path),
-                )
-
-            wt_repo = git.Repo(str(self._worktree_path))
-            self._worktree_repo = wt_repo
-            return wt_repo
-        except Exception as e:
-            raise WorktreeError(
-                f"Failed to create git worktree at '{self._worktree_path}': {e}"
-            ) from e
+                self._worktree_repo = wt_repo
+                return wt_repo
+            except Exception as e:
+                raise WorktreeError(
+                    f"Failed to create git worktree at '{self._worktree_path}': {e}"
+                ) from e
 
     def _cleanup_worktree_dir(self) -> None:
         """Safely close and remove the worktree directory if it exists."""
@@ -380,36 +582,47 @@ class GitWorktreeManager:
         Raises:
             WorktreeError: If checking out or creating the branch fails.
         """
-        branch_name = self.format_session_branch_name(agent_id, session_id)
-        wt_repo = self.ensure_worktree()
+        with self._lock:
+            branch_name = self.format_session_branch_name(agent_id, session_id)
+            wt_repo = self.ensure_worktree()
 
-        # Check if already checked out in worktree
-        try:
-            if not wt_repo.head.is_detached and wt_repo.active_branch.name == branch_name:
-                return branch_name
-        except (TypeError, ValueError):
-            pass
+            # Check if already checked out in worktree
+            try:
+                if not wt_repo.head.is_detached and wt_repo.active_branch.name == branch_name:
+                    return branch_name
+            except (TypeError, ValueError):
+                pass
 
-        # Check if the branch already exists in the repository
-        existing_branches = [h.name for h in self.primary_repo.heads]
+            # Clean any uncommitted or leftover debris before switching branches
+            try:
+                wt_repo.git.reset("--hard")
+            except Exception:
+                pass
+            try:
+                wt_repo.git.clean("-fd")
+            except Exception:
+                pass
 
-        try:
-            if branch_name in existing_branches:
-                # Checkout existing branch in worktree
-                wt_repo.git.checkout(branch_name)
-            else:
-                # Create and checkout new branch based on default branch
-                if self.has_commits():
-                    base_ref = self.get_default_branch()
-                    wt_repo.git.checkout("-b", branch_name, base_ref)
+            # Check if the branch already exists in the repository
+            existing_branches = [h.name for h in self.primary_repo.heads]
+
+            try:
+                if branch_name in existing_branches:
+                    # Checkout existing branch in worktree
+                    wt_repo.git.checkout(branch_name)
                 else:
-                    wt_repo.git.checkout("-b", branch_name)
+                    # Create and checkout new branch based on default branch
+                    if self.has_commits():
+                        base_ref = self.get_default_branch()
+                        wt_repo.git.checkout("-b", branch_name, base_ref)
+                    else:
+                        wt_repo.git.checkout("-b", branch_name)
 
-            return branch_name
-        except git.exc.GitCommandError as e:
-            raise WorktreeError(
-                f"Failed to checkout session branch '{branch_name}' in worktree: {e}"
-            ) from e
+                return branch_name
+            except git.exc.GitCommandError as e:
+                raise WorktreeError(
+                    f"Failed to checkout session branch '{branch_name}' in worktree: {e}"
+                ) from e
 
     def stage_and_commit(
         self,
@@ -445,56 +658,57 @@ class GitWorktreeManager:
             FileNotFoundError: If the target file does not exist in the worktree.
             WorktreeError: If staging or committing fails.
         """
-        # Ensure session branch is active in worktree
-        self.get_or_create_session_branch(agent_id, session_id)
-        wt_repo = self.ensure_worktree()
+        with self._lock:
+            # Ensure session branch is active in worktree
+            self.get_or_create_session_branch(agent_id, session_id)
+            wt_repo = self.ensure_worktree()
 
-        # Resolve file path relative to worktree
-        rel_path = self._resolve_relative_worktree_path(file_path)
-        full_worktree_path = self._worktree_path / rel_path
+            # Resolve file path relative to worktree
+            rel_path = self._resolve_relative_worktree_path(file_path)
+            full_worktree_path = self._worktree_path / rel_path
 
-        if not full_worktree_path.exists():
-            raise FileNotFoundError(
-                f"File '{rel_path}' does not exist in worktree directory: {self._worktree_path}"
-            )
+            if not full_worktree_path.exists():
+                raise FileNotFoundError(
+                    f"File '{rel_path}' does not exist in worktree directory: {self._worktree_path}"
+                )
 
-        # Stage file in worktree
-        try:
-            wt_repo.git.add(rel_path.as_posix())
-        except git.exc.GitCommandError as e:
-            raise WorktreeError(f"Failed to stage file '{rel_path}' in worktree: {e}") from e
+            # Stage file in worktree
+            try:
+                wt_repo.git.add(rel_path.as_posix())
+            except git.exc.GitCommandError as e:
+                raise WorktreeError(f"Failed to stage file '{rel_path}' in worktree: {e}") from e
 
-        # Format structured timestamp
-        if not timestamp:
-            timestamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+            # Format structured timestamp
+            if not timestamp:
+                timestamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
-        # Format structured message: [capture] {agent_id} @ {timestamp}: {summary}
-        summary = message.strip()
-        if summary.startswith("[") and ":" in summary:
-            # Already structured
-            commit_message = summary
-        else:
-            commit_message = f"[capture] {agent_id} @ {timestamp}: {summary}"
+            # Format structured message: [capture] {agent_id} @ {timestamp}: {summary}
+            summary = message.strip()
+            if summary.startswith("[") and ":" in summary:
+                # Already structured
+                commit_message = summary
+            else:
+                commit_message = f"[capture] {agent_id} @ {timestamp}: {summary}"
 
-        # Structured author & committer
-        clean_author_name = author_name or agent_id
-        clean_author_email = author_email or f"{agent_id}@synapse.local"
-        actor = git.Actor(name=clean_author_name, email=clean_author_email)
+            # Structured author & committer
+            clean_author_name = author_name or agent_id
+            clean_author_email = author_email or f"{agent_id}@synapse.local"
+            actor = git.Actor(name=clean_author_name, email=clean_author_email)
 
-        # Commit
-        try:
-            commit = wt_repo.index.commit(
-                commit_message,
-                author=actor,
-                committer=actor,
-            )
-            return str(commit.hexsha)
-        except git.exc.GitCommandError as e:
-            stderr = str(e.stderr) if hasattr(e, "stderr") else str(e)
-            if "nothing to commit" in stderr or "working tree clean" in stderr:
-                # Return current head commit SHA if already up to date
-                return str(wt_repo.head.commit.hexsha)
-            raise WorktreeError(f"Failed to commit staged changes in worktree: {e}") from e
+            # Commit
+            try:
+                commit = wt_repo.index.commit(
+                    commit_message,
+                    author=actor,
+                    committer=actor,
+                )
+                return str(commit.hexsha)
+            except git.exc.GitCommandError as e:
+                stderr = str(e.stderr) if hasattr(e, "stderr") else str(e)
+                if "nothing to commit" in stderr or "working tree clean" in stderr:
+                    # Return current head commit SHA if already up to date
+                    return str(wt_repo.head.commit.hexsha)
+                raise WorktreeError(f"Failed to commit staged changes in worktree: {e}") from e
 
     def _resolve_relative_worktree_path(self, file_path: str | Path) -> Path:
         """Resolve a file path to a normalized relative path inside the worktree."""
@@ -537,36 +751,37 @@ class GitWorktreeManager:
             BranchNotFoundError: If branch_name or base_branch cannot be found.
             WorktreeError: If the diff operation fails.
         """
-        if not base_branch:
-            base_branch = self.get_default_branch()
+        with self._lock:
+            if not base_branch:
+                base_branch = self.get_default_branch()
 
-        # Validate that branch_name and base_branch can be resolved
-        try:
-            self.primary_repo.commit(branch_name)
-        except (git.exc.BadName, git.exc.GitCommandError) as e:
-            raise BranchNotFoundError(
-                f"Session branch '{branch_name}' not found in repository."
-            ) from e
+            # Validate that branch_name and base_branch can be resolved
+            try:
+                self.primary_repo.commit(branch_name)
+            except (git.exc.BadName, git.exc.GitCommandError) as e:
+                raise BranchNotFoundError(
+                    f"Session branch '{branch_name}' not found in repository."
+                ) from e
 
-        try:
-            self.primary_repo.commit(base_branch)
-        except (git.exc.BadName, git.exc.GitCommandError) as e:
-            raise BranchNotFoundError(
-                f"Base branch '{base_branch}' not found in repository."
-            ) from e
+            try:
+                self.primary_repo.commit(base_branch)
+            except (git.exc.BadName, git.exc.GitCommandError) as e:
+                raise BranchNotFoundError(
+                    f"Base branch '{base_branch}' not found in repository."
+                ) from e
 
-        try:
-            args = [base_branch, branch_name]
-            if file_path:
-                rel_path = self._resolve_relative_worktree_path(file_path)
-                args.extend(["--", rel_path.as_posix()])
+            try:
+                args = [base_branch, branch_name]
+                if file_path:
+                    rel_path = self._resolve_relative_worktree_path(file_path)
+                    args.extend(["--", rel_path.as_posix()])
 
-            diff_text = self.primary_repo.git.diff(*args)
-            return str(diff_text)
-        except git.exc.GitCommandError as e:
-            raise WorktreeError(
-                f"Failed to generate git diff between '{base_branch}' and '{branch_name}': {e}"
-            ) from e
+                diff_text = self.primary_repo.git.diff(*args)
+                return str(diff_text)
+            except git.exc.GitCommandError as e:
+                raise WorktreeError(
+                    f"Failed to generate git diff between '{base_branch}' and '{branch_name}': {e}"
+                ) from e
 
     def list_session_branches(self, agent_id: str | None = None) -> list[str]:
         """
@@ -575,35 +790,164 @@ class GitWorktreeManager:
         Args:
             agent_id: Optional filter for branches matching `agent/{agent_id}/*`.
         """
-        prefix = f"agent/{normalize_branch_component(agent_id)}/" if agent_id else "agent/"
-        branches = [h.name for h in self.primary_repo.heads if h.name.startswith(prefix)]
-        return sorted(branches)
+        with self._lock:
+            prefix = f"agent/{normalize_branch_component(agent_id)}/" if agent_id else "agent/"
+            branches = [h.name for h in self.primary_repo.heads if h.name.startswith(prefix)]
+            return sorted(branches)
 
     def get_current_worktree_branch(self) -> str | None:
         """Return the active branch name in the worktree, or None if detached."""
-        wt_repo = self.ensure_worktree()
-        if wt_repo.head.is_detached:
-            return None
-        try:
-            return wt_repo.active_branch.name
-        except (TypeError, ValueError):
-            return None
+        with self._lock:
+            wt_repo = self.ensure_worktree()
+            if wt_repo.head.is_detached:
+                return None
+            try:
+                return wt_repo.active_branch.name
+            except (TypeError, ValueError):
+                return None
+
+    def merge_session_branch(
+        self,
+        branch_name: str,
+        target_branch: str | None = None,
+        ff_only: bool = True,
+        rebase_if_diverged: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Merge a session branch into the target branch (default branch by default).
+
+        Attempts a fast-forward merge if ff_only=True. If the branch has diverged
+        and rebase_if_diverged=True, cleanly rebases the branch onto target_branch
+        prior to fast-forwarding. If conflicts or non-fast-forward divergence occur,
+        detects conflict hunks without corrupting the working tree and raises
+        MergeConflictError.
+
+        Args:
+            branch_name: Name of the session branch to merge (e.g. 'agent/claude/sess_1').
+            target_branch: Base branch to merge into (defaults to default branch, e.g. 'main').
+            ff_only: If True, requires fast-forward merge (default: True).
+            rebase_if_diverged: If True, attempts to rebase the branch onto target_branch
+                if diverged without conflicting files.
+
+        Returns:
+            Dict containing 'status', 'commit', 'prev_commit', 'branch', and 'files_changed'.
+
+        Raises:
+            BranchNotFoundError: If branch_name or target_branch is not found.
+            MergeConflictError: If merge conflicts occur or fast-forward is not possible.
+            WorktreeError: If git operations fail unexpectedly.
+        """
+        base_branch = target_branch or self.get_default_branch()
+        clean_branch = branch_name.strip()
+
+        with self._lock:
+            heads = [h.name for h in self.primary_repo.heads]
+            if clean_branch not in heads:
+                raise BranchNotFoundError(f"Branch '{clean_branch}' not found in repository.")
+            if base_branch not in heads:
+                raise BranchNotFoundError(f"Base branch '{base_branch}' not found in repository.")
+
+            # Ensure primary repo is checked out on base_branch
+            try:
+                if self.primary_repo.active_branch.name != base_branch:
+                    self.primary_repo.git.checkout(base_branch)
+            except Exception:
+                try:
+                    self.primary_repo.git.checkout(base_branch)
+                except Exception as e:
+                    raise WorktreeError(
+                        f"Failed to checkout base branch '{base_branch}': {e}"
+                    ) from e
+
+            prev_head = str(self.primary_repo.head.commit.hexsha)
+
+            # If rebase_if_diverged is requested and base_branch has moved past the branch base
+            if rebase_if_diverged:
+                try:
+                    # Direct fast-forward possible only if base_branch is ancestor of clean_branch
+                    base_commit = self.primary_repo.commit(base_branch)
+                    branch_commit = self.primary_repo.commit(clean_branch)
+                    is_ff_possible = self.primary_repo.is_ancestor(base_commit, branch_commit)
+                    if not is_ff_possible:
+                        # Ensure worktree does not hold clean_branch checked out before rebasing
+                        try:
+                            wt_repo = self.ensure_worktree()
+                            if (
+                                not wt_repo.head.is_detached
+                                and wt_repo.active_branch.name == clean_branch
+                            ):
+                                wt_repo.git.checkout("--detach")
+                        except Exception as wt_e:
+                            logger.debug(f"Worktree detach check: {wt_e}")
+
+                        # Attempt rebase in primary repo
+                        try:
+                            self.primary_repo.git.rebase(base_branch, clean_branch)
+                        except git.exc.GitCommandError:
+                            # Rebase failed due to actual conflict; abort rebase safely
+                            try:
+                                self.primary_repo.git.rebase("--abort")
+                            except Exception:
+                                pass
+                        finally:
+                            try:
+                                self.primary_repo.git.checkout(base_branch)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+
+            try:
+                if ff_only:
+                    self.primary_repo.git.merge("--ff-only", clean_branch)
+                else:
+                    self.primary_repo.git.merge(clean_branch)
+                new_head = str(self.primary_repo.head.commit.hexsha)
+
+                if prev_head != new_head:
+                    changed_names = self.primary_repo.git.diff(
+                        "--name-only", prev_head, new_head
+                    ).splitlines()
+                    changed_files = [f.strip() for f in changed_names if f.strip()]
+                else:
+                    changed_files = []
+
+                return {
+                    "status": "merged",
+                    "commit": new_head,
+                    "prev_commit": prev_head,
+                    "branch": clean_branch,
+                    "files_changed": changed_files,
+                }
+            except git.exc.GitCommandError as merge_err:
+                conflicts = _find_conflicts_and_hunks(self.primary_repo, base_branch, clean_branch)
+                msg = (
+                    "Merge conflict detected or fast-forward merge not possible for "
+                    f"'{clean_branch}'."
+                )
+                raise MergeConflictError(
+                    msg,
+                    conflicts=conflicts,
+                    branch=clean_branch,
+                    base_branch=base_branch,
+                ) from merge_err
 
     def close(self) -> None:
         """Close opened GitPython repository handles to release OS locks (critical on Windows)."""
-        if self._worktree_repo is not None:
-            try:
-                self._worktree_repo.close()
-            except Exception:
-                pass
-            self._worktree_repo = None
+        with self._lock:
+            if self._worktree_repo is not None:
+                try:
+                    self._worktree_repo.close()
+                except Exception:
+                    pass
+                self._worktree_repo = None
 
-        if self._primary_repo is not None:
-            try:
-                self._primary_repo.close()
-            except Exception:
-                pass
-            self._primary_repo = None
+            if self._primary_repo is not None:
+                try:
+                    self._primary_repo.close()
+                except Exception:
+                    pass
+                self._primary_repo = None
 
     def __enter__(self) -> Self:
         return self

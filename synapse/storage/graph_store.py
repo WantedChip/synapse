@@ -2,16 +2,31 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import sqlite3
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar, cast
 
 from synapse.models import GraphEdge, GraphNode
 
 logger = logging.getLogger(__name__)
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+def _synchronized(func: F) -> F:
+    """Decorator ensuring method execution is serialized by the instance's reentrant lock."""
+
+    @functools.wraps(func)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            return func(self, *args, **kwargs)
+
+    return cast(F, wrapper)
 
 
 def _normalize_path(path: str) -> str:
@@ -41,6 +56,7 @@ class SQLiteGraphStore:
             db_path: Direct path to SQLite database or ':memory:'.
                 Takes precedence over database_dir.
         """
+        self._lock = threading.RLock()
         if db_path is not None:
             if str(db_path) == ":memory:":
                 self.db_path: Path | str = ":memory:"
@@ -57,10 +73,12 @@ class SQLiteGraphStore:
 
         if isinstance(self.db_path, Path):
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+            self.conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
             self.conn.execute("PRAGMA journal_mode = WAL;")
+            self.conn.execute("PRAGMA busy_timeout = 30000;")
         else:
-            self.conn = sqlite3.connect(":memory:", check_same_thread=False)
+            self.conn = sqlite3.connect(":memory:", timeout=30.0, check_same_thread=False)
+            self.conn.execute("PRAGMA busy_timeout = 30000;")
 
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA synchronous = NORMAL;")
@@ -69,6 +87,12 @@ class SQLiteGraphStore:
         )  # Allow unresolved/dangling wikilink targets
         self._init_tables()
 
+    @property
+    def lock(self) -> threading.RLock:
+        """Return the reentrant synchronization lock for this graph store."""
+        return self._lock
+
+    @_synchronized
     def _init_tables(self) -> None:
         """Create nodes and edges tables and indices if they do not exist."""
         with self.conn:
@@ -108,6 +132,7 @@ class SQLiteGraphStore:
                 "CREATE INDEX IF NOT EXISTS idx_nodes_superseded_by ON nodes(superseded_by);"
             )
 
+    @_synchronized
     def sync_note_graph(
         self,
         note_path: str,
@@ -270,6 +295,7 @@ class SQLiteGraphStore:
                     edge_records,
                 )
 
+    @_synchronized
     def remove_note_graph(self, note_path: str) -> None:
         """
         Delete a note node and all its connected incoming and outgoing edges.
@@ -285,6 +311,7 @@ class SQLiteGraphStore:
                 (norm_path, norm_path),
             )
 
+    @_synchronized
     def _row_to_node(self, row: sqlite3.Row) -> GraphNode:
         """Convert a SQLite nodes row into a typed GraphNode domain model."""
         try:
@@ -332,6 +359,7 @@ class SQLiteGraphStore:
             node_type="note",
         )
 
+    @_synchronized
     def get_node(self, note_path: str) -> GraphNode | None:
         """Retrieve a single note node by relative path or return None if not indexed."""
         norm_path = _normalize_path(note_path)
@@ -345,6 +373,7 @@ class SQLiteGraphStore:
             return None
         return self._row_to_node(row)
 
+    @_synchronized
     def list_nodes(
         self,
         status: str | None = None,
@@ -370,6 +399,7 @@ class SQLiteGraphStore:
         cursor = self.conn.execute(query, params)
         return [self._row_to_node(row) for row in cursor.fetchall()]
 
+    @_synchronized
     def mark_superseded(
         self,
         target_path_or_id: str,
@@ -450,6 +480,7 @@ class SQLiteGraphStore:
                 )
                 return True
 
+    @_synchronized
     def get_superseded_notes(self, note_path_or_id: str) -> list[GraphNode]:
         """Retrieve notes that the specified note supersedes via outgoing 'supersedes' edges."""
         norm_path = _normalize_path(note_path_or_id)
@@ -465,6 +496,7 @@ class SQLiteGraphStore:
         )
         return [self._row_to_node(row) for row in cursor.fetchall()]
 
+    @_synchronized
     def get_superseding_note(self, note_path_or_id: str) -> GraphNode | None:
         """Retrieve the note that supersedes the specified note."""
         norm_path = _normalize_path(note_path_or_id)
@@ -488,6 +520,7 @@ class SQLiteGraphStore:
             return self.get_node(node.superseded_by)
         return None
 
+    @_synchronized
     def get_supersession_lineage(self, note_path_or_id: str) -> list[GraphNode]:
         """
         Traverse the full supersession lineage chain from oldest ancestor to newest revision.
@@ -535,12 +568,14 @@ class SQLiteGraphStore:
 
         return lineage
 
+    @_synchronized
     def count_nodes(self) -> int:
         """Return total number of indexed note nodes."""
         cursor = self.conn.execute("SELECT COUNT(*) AS c FROM nodes;")
         row = cursor.fetchone()
         return int(row["c"]) if row else 0
 
+    @_synchronized
     def count_edges(self, edge_type: str | None = None) -> int:
         """Return total number of graph edges, optionally filtered by edge type."""
         if edge_type is not None:
@@ -552,6 +587,7 @@ class SQLiteGraphStore:
         row = cursor.fetchone()
         return int(row["c"]) if row else 0
 
+    @_synchronized
     def get_outgoing_links(
         self,
         note_path: str,
@@ -597,6 +633,7 @@ class SQLiteGraphStore:
             for row in cursor.fetchall()
         ]
 
+    @_synchronized
     def get_incoming_backlinks(
         self,
         note_path: str,
@@ -642,6 +679,7 @@ class SQLiteGraphStore:
             for row in cursor.fetchall()
         ]
 
+    @_synchronized
     def get_adjacent_nodes(
         self,
         note_path: str,
@@ -740,6 +778,7 @@ class SQLiteGraphStore:
         nodes.sort(key=lambda n: n.id)
         return nodes
 
+    @_synchronized
     def get_all_edges(
         self,
         edge_type: str | None = None,
@@ -775,6 +814,7 @@ class SQLiteGraphStore:
             for row in cursor.fetchall()
         ]
 
+    @_synchronized
     def get_unresolved_links(self) -> list[str]:
         """Return distinct target paths of wikilinks that do not exist as indexed nodes."""
         cursor = self.conn.execute(
@@ -788,6 +828,7 @@ class SQLiteGraphStore:
         )
         return [row["target_id"] for row in cursor.fetchall()]
 
+    @_synchronized
     def get_notes_for_tag(self, tag: str) -> list[GraphNode]:
         """Retrieve all note nodes linked to a specific tag."""
         clean_tag = tag.strip().lstrip("#")
@@ -804,6 +845,7 @@ class SQLiteGraphStore:
         )
         return [self._row_to_node(row) for row in cursor.fetchall()]
 
+    @_synchronized
     def get_all_tags(self) -> list[str]:
         """Retrieve a deduplicated list of all distinct tags across the graph."""
         cursor = self.conn.execute(
@@ -816,12 +858,14 @@ class SQLiteGraphStore:
         )
         return [row["target_id"].lstrip("#") for row in cursor.fetchall()]
 
+    @_synchronized
     def clear(self) -> None:
         """Purge all nodes and edges from the store."""
         with self.conn:
             self.conn.execute("DELETE FROM edges;")
             self.conn.execute("DELETE FROM nodes;")
 
+    @_synchronized
     def close(self) -> None:
         """Close the SQLite database connection."""
         self.conn.close()

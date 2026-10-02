@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import logging
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 import lancedb
 import pyarrow as pa
@@ -15,6 +17,20 @@ from pydantic import BaseModel, Field
 from synapse.models import MarkdownChunk
 
 logger = logging.getLogger(__name__)
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+def _synchronized(func: F) -> F:
+    """Decorator ensuring method execution is serialized by the instance's reentrant lock."""
+
+    @functools.wraps(func)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            return func(self, *args, **kwargs)
+
+    return cast(F, wrapper)
+
 
 DEFAULT_TABLE_NAME = "chunks"
 DEFAULT_VECTOR_DIM = 384
@@ -107,13 +123,17 @@ class LanceVectorStore:
         self.dimension = dimension
         self.schema = get_chunks_schema(dimension=self.dimension)
 
-        self.db = lancedb.connect(str(self.db_path))
-        self.table = self.db.create_table(self.table_name, schema=self.schema, exist_ok=True)
+        self._lock = threading.RLock()
+        with self._lock:
+            self.db = lancedb.connect(str(self.db_path))
+            self.table = self.db.create_table(self.table_name, schema=self.schema, exist_ok=True)
 
+    @_synchronized
     def count(self) -> int:
         """Return the total number of chunks currently stored in the table."""
         return len(self.table)
 
+    @_synchronized
     def delete_by_note_path(self, note_path: str) -> None:
         """
         Delete all chunks associated with a specific note path.
@@ -124,11 +144,13 @@ class LanceVectorStore:
         escaped_path = note_path.replace("'", "''")
         self.table.delete(f"note_path = '{escaped_path}'")
 
+    @_synchronized
     def delete_by_id(self, chunk_id: str) -> None:
         """Delete a single chunk by its unique ID."""
         escaped_id = chunk_id.replace("'", "''")
         self.table.delete(f"id = '{escaped_id}'")
 
+    @_synchronized
     def upsert_note_chunks(
         self,
         note_path: str,
@@ -234,6 +256,7 @@ class LanceVectorStore:
         self.table.add(records)
         return len(records)
 
+    @_synchronized
     def search(
         self,
         query_vector: list[float],
@@ -307,6 +330,7 @@ class LanceVectorStore:
             )
         return results
 
+    @_synchronized
     def get_by_id(self, chunk_id: str) -> ChunkRecord | None:
         """Retrieve a stored chunk record by its ID, or None if not found."""
         escaped_id = chunk_id.replace("'", "''")
@@ -325,6 +349,7 @@ class LanceVectorStore:
             mtime=float(r.get("mtime", 0.0)),
         )
 
+    @_synchronized
     def get_by_note_path(self, note_path: str) -> list[ChunkRecord]:
         """Retrieve all stored chunk records belonging to a note path."""
         escaped_path = note_path.replace("'", "''")
@@ -343,6 +368,7 @@ class LanceVectorStore:
             for r in raw
         ]
 
+    @_synchronized
     def clear(self) -> None:
         """Drop and recreate the chunks table, wiping all stored vectors."""
         self.db.drop_table(self.table_name)

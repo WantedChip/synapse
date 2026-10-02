@@ -17,8 +17,11 @@ from synapse.write.git_manager import (
     GitManagerError,
     GitWorktreeManager,
     InvalidBranchNameError,
+    MergeConflictError,
     VaultNotGitRepositoryError,
     WorktreeError,
+    _find_conflicts_and_hunks,
+    _parse_conflict_text,
     normalize_branch_component,
 )
 from synapse.write.patcher import (
@@ -59,6 +62,9 @@ __all__ = [
     "WorktreeError",
     "BranchNotFoundError",
     "InvalidBranchNameError",
+    "MergeConflictError",
+    "_find_conflicts_and_hunks",
+    "_parse_conflict_text",
     "normalize_branch_component",
     "AgentNoteFrontmatter",
     "default_created_timestamp",

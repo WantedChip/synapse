@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import re
-import tempfile
 import threading
 import time
 import webbrowser
@@ -32,171 +31,15 @@ from synapse.models import GraphNode
 from synapse.retrieval.hybrid import hybrid_search
 from synapse.server import ServerContext, setup_logging, setup_signal_handlers
 from synapse.storage.graph_store import _normalize_path
+from synapse.write.git_manager import (
+    MergeConflictError,
+    _find_conflicts_and_hunks,
+    _get_raw_error_stdout,
+    _parse_conflict_text,
+)
 from synapse.write.patcher import parse_unified_diff
 
 logger = logging.getLogger("synapse.ui_server")
-
-
-def _get_raw_error_stdout(e: git.exc.GitCommandError) -> str:
-    """Extract raw stdout string from GitCommandError across platforms."""
-    if len(e.args) > 3 and isinstance(e.args[3], (bytes, str)):
-        val = e.args[3]
-        return val.decode("utf-8", errors="replace") if isinstance(val, bytes) else str(val)
-    s = str(e.stdout or "")
-    if s.startswith("\n  stdout: '") and s.endswith("'"):
-        return s[len("\n  stdout: '") : -1]
-    return s
-
-
-def _parse_conflict_text(conflict_content: str) -> list[dict[str, Any]]:
-    """Parse a file with git conflict markers into structured hunks."""
-    hunks: list[dict[str, Any]] = []
-    lines = conflict_content.splitlines(keepends=True)
-    in_conflict = False
-    in_theirs = False
-    ours_buf: list[str] = []
-    theirs_buf: list[str] = []
-    clean_buf: list[str] = []
-
-    for line in lines:
-        if line.startswith("<<<<<<<"):
-            if clean_buf:
-                hunks.append({"type": "clean", "content": "".join(clean_buf)})
-                clean_buf = []
-            in_conflict = True
-            in_theirs = False
-            ours_buf = []
-            theirs_buf = []
-        elif line.startswith("=======") and in_conflict:
-            in_theirs = True
-        elif line.startswith(">>>>>>>") and in_conflict:
-            hunks.append(
-                {
-                    "type": "conflict",
-                    "ours": "".join(ours_buf),
-                    "theirs": "".join(theirs_buf),
-                }
-            )
-            in_conflict = False
-            in_theirs = False
-            ours_buf = []
-            theirs_buf = []
-        else:
-            if in_conflict:
-                if in_theirs:
-                    theirs_buf.append(line)
-                else:
-                    ours_buf.append(line)
-            else:
-                clean_buf.append(line)
-
-    if clean_buf:
-        hunks.append({"type": "clean", "content": "".join(clean_buf)})
-
-    return hunks
-
-
-def _find_conflicts_and_hunks(
-    primary_repo: git.Repo,
-    base_branch: str,
-    branch_name: str,
-) -> list[dict[str, Any]]:
-    """Detect merge conflicts between base_branch and branch_name and return structured hunks."""
-    conflicts: list[dict[str, Any]] = []
-    stages: dict[str, dict[int, str]] = {}
-
-    try:
-        primary_repo.git.merge_tree("--write-tree", base_branch, branch_name)
-        return []
-    except git.exc.GitCommandError as e:
-        stdout = _get_raw_error_stdout(e)
-        for line in stdout.splitlines():
-            line_str = line.strip()
-            m = re.match(r"^\d+\s+([0-9a-fA-F]+)\s+([123])\t(.*)$", line_str)
-            if m:
-                sha = m.group(1)
-                stage_num = int(m.group(2))
-                fname = m.group(3).strip()
-                stages.setdefault(fname, {})[stage_num] = sha
-
-        conflict_files = set(stages.keys())
-        for m in re.finditer(r"CONFLICT\s*\([^)]*\):\s*Merge conflict in\s+(.*)", stdout):
-            conflict_files.add(m.group(1).strip())
-
-        for file_path in sorted(conflict_files):
-            file_stages = stages.get(file_path, {})
-            base_sha = file_stages.get(1)
-            our_sha = file_stages.get(2)
-            their_sha = file_stages.get(3)
-
-            base_text = ""
-            our_text = ""
-            their_text = ""
-
-            try:
-                if base_sha:
-                    base_text = primary_repo.git.cat_file("-p", base_sha)
-                if our_sha:
-                    our_text = primary_repo.git.cat_file("-p", our_sha)
-                elif primary_repo.working_tree_dir:
-                    p = Path(primary_repo.working_tree_dir) / file_path
-                    if p.is_file():
-                        our_text = p.read_text(encoding="utf-8", errors="replace")
-                if their_sha:
-                    their_text = primary_repo.git.cat_file("-p", their_sha)
-                else:
-                    their_text = primary_repo.git.show(f"{branch_name}:{file_path}")
-            except Exception as read_err:
-                logger.warning(
-                    f"Error reading blob content for conflicted file {file_path}: {read_err}"
-                )
-
-            conflict_content = ""
-            try:
-                with tempfile.TemporaryDirectory() as td:
-                    b_file = Path(td) / "base"
-                    o_file = Path(td) / "ours"
-                    t_file = Path(td) / "theirs"
-                    b_file.write_text(base_text, encoding="utf-8")
-                    o_file.write_text(our_text, encoding="utf-8")
-                    t_file.write_text(their_text, encoding="utf-8")
-                    try:
-                        g = git.Git(td)
-                        conflict_content = g.merge_file(
-                            "-p",
-                            "-L",
-                            base_branch,
-                            "-L",
-                            "base",
-                            "-L",
-                            branch_name,
-                            str(o_file),
-                            str(b_file),
-                            str(t_file),
-                        )
-                    except git.exc.GitCommandError as mf_err:
-                        conflict_content = _get_raw_error_stdout(mf_err)
-            except Exception as mf_e:
-                logger.warning(f"Error generating merge-file for {file_path}: {mf_e}")
-                conflict_content = (
-                    f"<<<<<<< {base_branch}\n{our_text}\n"
-                    f"=======\n{their_text}\n"
-                    f">>>>>>> {branch_name}\n"
-                )
-
-            parsed_hunks = _parse_conflict_text(conflict_content)
-            conflicts.append(
-                {
-                    "file": file_path,
-                    "conflict_content": conflict_content,
-                    "hunks": parsed_hunks,
-                    "base_content": base_text,
-                    "our_content": our_text,
-                    "their_content": their_text,
-                }
-            )
-
-    return conflicts
 
 
 def _extract_reasoning_and_diff(
@@ -521,6 +364,7 @@ async def handle_merge(request: Request) -> JSONResponse:
         body = {}
 
     branch = body.get("branch")
+    rebase = body.get("rebase", True)
     if not branch or not isinstance(branch, str) or not branch.strip():
         return JSONResponse(
             {"error": "Missing 'branch' parameter in request body."}, status_code=400
@@ -544,15 +388,15 @@ async def handle_merge(request: Request) -> JSONResponse:
     base_branch = git_mgr.get_default_branch()
 
     try:
-        prev_head = str(primary_repo.head.commit.hexsha)
-        primary_repo.git.merge("--ff-only", clean_branch)
-        new_head = str(primary_repo.head.commit.hexsha)
-
-        if prev_head != new_head:
-            changed_names = primary_repo.git.diff("--name-only", prev_head, new_head).splitlines()
-            changed_files = [f.strip() for f in changed_names if f.strip()]
-        else:
-            changed_files = []
+        merge_result = git_mgr.merge_session_branch(
+            clean_branch,
+            target_branch=base_branch,
+            ff_only=True,
+            rebase_if_diverged=bool(rebase),
+        )
+        changed_files = merge_result.get("files_changed", [])
+        new_head = merge_result.get("commit", "")
+        prev_head = merge_result.get("prev_commit", "")
 
         _incremental_reindex(context, changed_files)
 
@@ -563,7 +407,7 @@ async def handle_merge(request: Request) -> JSONResponse:
             agent_id=agent_id,
             session_id=session_id,
             tool_name="merge_branch",
-            parameters={"branch": clean_branch, "strategy": "ff-only"},
+            parameters={"branch": clean_branch, "strategy": "ff-only", "rebase": bool(rebase)},
             result_summary=(
                 f"Fast-forward merged '{clean_branch}' into '{base_branch}' "
                 f"({len(changed_files)} files changed)"
@@ -578,6 +422,17 @@ async def handle_merge(request: Request) -> JSONResponse:
                 "branch": clean_branch,
                 "files_changed": changed_files,
             }
+        )
+    except MergeConflictError as e:
+        return JSONResponse(
+            {
+                "status": "conflict",
+                "error": str(e),
+                "branch": clean_branch,
+                "base_branch": base_branch,
+                "conflicts": e.conflicts,
+            },
+            status_code=409,
         )
     except git.exc.GitCommandError:
         conflicts = _find_conflicts_and_hunks(primary_repo, base_branch, clean_branch)
@@ -1326,6 +1181,9 @@ def run_ui_server(
 __all__ = [
     "DEFAULT_SECURITY_HEADERS",
     "SecurityHeadersMiddleware",
+    "_find_conflicts_and_hunks",
+    "_get_raw_error_stdout",
+    "_parse_conflict_text",
     "create_ui_app",
     "handle_diff",
     "handle_graph",

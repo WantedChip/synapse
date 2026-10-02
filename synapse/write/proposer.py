@@ -244,56 +244,57 @@ class NoteProposer:
         relative_note_path = f"{clean_folder}/{filename}" if clean_folder else filename
         relative_note_path = _normalize_path(relative_note_path)
 
-        # 3. Ensure session branch exists and is checked out in shadow worktree
-        branch_name = self._git_manager.get_or_create_session_branch(clean_agent, clean_session)
+        # 3. Ensure session branch exists in shadow worktree (thread-safe critical section)
+        with self._git_manager.lock:
+            branch_name = self._git_manager.get_or_create_session_branch(clean_agent, clean_session)
 
-        # 4. Construct provenance frontmatter and format note markdown
-        frontmatter_meta = AgentNoteFrontmatter(
-            id=note_id,
-            source_agent=clean_agent,
-            source_session=clean_session,
-            status="draft",
-            confidence=confidence,  # type: ignore[arg-type]
-            tags=tags or [],
-            links=links or [],
-            title=clean_title,
-        )
-        formatted_markdown = format_agent_note(
-            title=clean_title,
-            content=content,
-            reasoning=reasoning,
-            metadata=frontmatter_meta,
-            what_changed=what_changed,
-        )
+            # 4. Construct provenance frontmatter and format note markdown
+            frontmatter_meta = AgentNoteFrontmatter(
+                id=note_id,
+                source_agent=clean_agent,
+                source_session=clean_session,
+                status="draft",
+                confidence=confidence,  # type: ignore[arg-type]
+                tags=tags or [],
+                links=links or [],
+                title=clean_title,
+            )
+            formatted_markdown = format_agent_note(
+                title=clean_title,
+                content=content,
+                reasoning=reasoning,
+                metadata=frontmatter_meta,
+                what_changed=what_changed,
+            )
 
-        # 5. Write note file into isolated worktree directory
-        dest_file = self.worktree_path / relative_note_path
-        dest_file.parent.mkdir(parents=True, exist_ok=True)
-        dest_file.write_text(formatted_markdown, encoding="utf-8")
+            # 5. Write note file into isolated worktree directory
+            dest_file = self.worktree_path / relative_note_path
+            dest_file.parent.mkdir(parents=True, exist_ok=True)
+            dest_file.write_text(formatted_markdown, encoding="utf-8")
 
-        # 6. Stage and commit on session branch
-        commit_message = f"Capture thought: {clean_title}"
-        commit_sha = self._git_manager.stage_and_commit(
-            agent_id=clean_agent,
-            session_id=clean_session,
-            file_path=relative_note_path,
-            message=commit_message,
-        )
+            # 6. Stage and commit on session branch
+            commit_message = f"Capture thought: {clean_title}"
+            commit_sha = self._git_manager.stage_and_commit(
+                agent_id=clean_agent,
+                session_id=clean_session,
+                file_path=relative_note_path,
+                message=commit_message,
+            )
 
-        # 7. Generate unified diff preview comparing session branch against default branch
-        diff_preview = self._git_manager.get_branch_diff(
-            branch_name=branch_name,
-            file_path=relative_note_path,
-        )
+            # 7. Generate unified diff preview comparing session branch against default branch
+            diff_preview = self._git_manager.get_branch_diff(
+                branch_name=branch_name,
+                file_path=relative_note_path,
+            )
 
-        return {
-            "status": "staged",
-            "branch": branch_name,
-            "note_path": relative_note_path,
-            "commit_sha": commit_sha,
-            "diff_preview": diff_preview,
-            "message": "Draft staged on agent branch awaiting review.",
-        }
+            return {
+                "status": "staged",
+                "branch": branch_name,
+                "note_path": relative_note_path,
+                "commit_sha": commit_sha,
+                "diff_preview": diff_preview,
+                "message": "Draft staged on agent branch awaiting review.",
+            }
 
     def propose_edit(
         self,
@@ -331,63 +332,64 @@ class NoteProposer:
         # 1. Validate note_path and ensure note exists
         relative_note_path = self._resolve_target_note_path(note_path, must_exist=True)
 
-        # 2. Ensure session branch is active in shadow worktree
-        branch_name = self._git_manager.get_or_create_session_branch(clean_agent, clean_session)
+        with self._git_manager.lock:
+            # 2. Ensure session branch is active in shadow worktree
+            branch_name = self._git_manager.get_or_create_session_branch(clean_agent, clean_session)
 
-        # 3. Read base content: from worktree if already edited in session, else from primary vault
-        worktree_file = self.worktree_path / relative_note_path
-        vault_file = self.vault_path / relative_note_path
+            # 3. Read base content: worktree if already edited in session, else primary vault
+            worktree_file = self.worktree_path / relative_note_path
+            vault_file = self.vault_path / relative_note_path
 
-        if worktree_file.is_file():
-            base_content = worktree_file.read_text(encoding="utf-8")
-        elif vault_file.is_file():
-            base_content = vault_file.read_text(encoding="utf-8")
-        else:
-            raise NoteNotFoundError(f"Note '{relative_note_path}' does not exist.")
+            if worktree_file.is_file():
+                base_content = worktree_file.read_text(encoding="utf-8")
+            elif vault_file.is_file():
+                base_content = vault_file.read_text(encoding="utf-8")
+            else:
+                raise NoteNotFoundError(f"Note '{relative_note_path}' does not exist.")
 
-        # 4. Apply patch via dual-mode patch engine
-        patched_content = apply_patch(base_content, diff_or_patch)
+            # 4. Apply patch via dual-mode patch engine
+            patched_content = apply_patch(base_content, diff_or_patch)
 
-        # 5. Non-destructively merge provenance updates into frontmatter
-        parsed_meta, _ = parse_frontmatter(patched_content)
-        agent_updates: dict[str, Any] = {
-            "source_agent": clean_agent,
-            "source_session": clean_session,
-            "status": "draft",
-        }
-        if not parsed_meta.id:
-            agent_updates["id"] = generate_note_id(Path(relative_note_path).stem)
+            # 5. Non-destructively merge provenance updates into frontmatter
+            parsed_meta, _ = parse_frontmatter(patched_content)
+            agent_updates: dict[str, Any] = {
+                "source_agent": clean_agent,
+                "source_session": clean_session,
+                "status": "draft",
+            }
+            if not parsed_meta.id:
+                agent_updates["id"] = generate_note_id(Path(relative_note_path).stem)
 
-        final_content = merge_existing_frontmatter(patched_content, agent_updates)
+            final_content = merge_existing_frontmatter(patched_content, agent_updates)
 
-        # 6. Write modified note into isolated worktree directory
-        worktree_file.parent.mkdir(parents=True, exist_ok=True)
-        worktree_file.write_text(final_content, encoding="utf-8")
+            # 6. Write modified note into isolated worktree directory
+            worktree_file.parent.mkdir(parents=True, exist_ok=True)
+            worktree_file.write_text(final_content, encoding="utf-8")
 
-        # 7. Stage and commit on session branch
-        clean_reasoning = reasoning.strip() or "propose edit"
-        commit_message = f"Edit note {relative_note_path}: {clean_reasoning}"
-        commit_sha = self._git_manager.stage_and_commit(
-            agent_id=clean_agent,
-            session_id=clean_session,
-            file_path=relative_note_path,
-            message=commit_message,
-        )
+            # 7. Stage and commit on session branch
+            clean_reasoning = reasoning.strip() or "propose edit"
+            commit_message = f"Edit note {relative_note_path}: {clean_reasoning}"
+            commit_sha = self._git_manager.stage_and_commit(
+                agent_id=clean_agent,
+                session_id=clean_session,
+                file_path=relative_note_path,
+                message=commit_message,
+            )
 
-        # 8. Generate unified diff preview comparing session branch against default branch
-        diff_preview = self._git_manager.get_branch_diff(
-            branch_name=branch_name,
-            file_path=relative_note_path,
-        )
+            # 8. Generate unified diff preview comparing session branch against default branch
+            diff_preview = self._git_manager.get_branch_diff(
+                branch_name=branch_name,
+                file_path=relative_note_path,
+            )
 
-        return {
-            "status": "staged",
-            "branch": branch_name,
-            "note_path": relative_note_path,
-            "commit_sha": commit_sha,
-            "diff_preview": diff_preview,
-            "message": "Edit staged on agent branch awaiting review.",
-        }
+            return {
+                "status": "staged",
+                "branch": branch_name,
+                "note_path": relative_note_path,
+                "commit_sha": commit_sha,
+                "diff_preview": diff_preview,
+                "message": "Edit staged on agent branch awaiting review.",
+            }
 
 
 # Canonical Aliases
