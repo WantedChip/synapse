@@ -45,6 +45,7 @@ from synapse.indexer.watcher import VaultWatcher
 from synapse.retrieval.bm25 import BM25Index
 from synapse.storage.graph_store import SQLiteGraphStore
 from synapse.storage.vector import LanceVectorStore
+from synapse.write.git_manager import GitWorktreeManager, VaultNotGitRepositoryError
 
 logger = logging.getLogger("synapse.server")
 
@@ -117,6 +118,7 @@ class ServerContext:
         bm25_index: BM25Index | None = None,
         pipeline: IndexingPipeline | None = None,
         watcher: VaultWatcher | None = None,
+        git_manager: GitWorktreeManager | None = None,
         mcp_server: MCPServer | None = None,
         **extra_config: Any,
     ) -> None:
@@ -134,6 +136,7 @@ class ServerContext:
             bm25_index: Injected BM25Index instance.
             pipeline: Injected IndexingPipeline instance.
             watcher: Injected VaultWatcher instance.
+            git_manager: Injected GitWorktreeManager instance.
             mcp_server: Injected MCPServer instance.
             extra_config: Additional configuration overrides passed to load_config.
         """
@@ -168,6 +171,16 @@ class ServerContext:
         )
         self.watcher: VaultWatcher | None = watcher
 
+        # Git worktree manager for write path and branch isolation
+        self.git_manager: GitWorktreeManager | None
+        if git_manager is not None:
+            self.git_manager = git_manager
+        else:
+            try:
+                self.git_manager = GitWorktreeManager(vault_path=self.vault_path)
+            except VaultNotGitRepositoryError:
+                self.git_manager = None
+
         self._lock = threading.RLock()
         self.is_running: bool = False
 
@@ -175,11 +188,24 @@ class ServerContext:
         if mcp_server is not None:
             self.mcp_server = mcp_server
             cast(Any, self.mcp_server)._synapse_context = self
-            from synapse.tools.definitions import register_read_tools
+            from synapse.tools.definitions import register_read_tools, register_write_tools
 
             register_read_tools(self.mcp_server, self)
+            register_write_tools(self.mcp_server, self)
         else:
             self.mcp_server = create_mcp_server(self)
+
+    def get_git_manager(self) -> GitWorktreeManager:
+        """
+        Return the active GitWorktreeManager or attempt to initialize one if git was created.
+
+        Raises:
+            VaultNotGitRepositoryError: If the target vault is not a valid git repository.
+        """
+        if self.git_manager is not None:
+            return self.git_manager
+        self.git_manager = GitWorktreeManager(vault_path=self.vault_path)
+        return self.git_manager
 
     def _populate_bm25_from_vector_store(self) -> int:
         """Synchronize BM25 lexical index with all stored chunk records in LanceDB."""
@@ -292,6 +318,12 @@ class ServerContext:
                 except Exception as e:
                     logger.warning(f"Error closing graph store: {e}")
 
+            if self.git_manager is not None:
+                try:
+                    self.git_manager.close()
+                except Exception as e:
+                    logger.warning(f"Error closing git manager: {e}")
+
             self.is_running = False
             logger.info("Synapse ServerContext cleanly shut down.")
 
@@ -314,8 +346,8 @@ def create_mcp_server(context: ServerContext | None = None) -> MCPServer:
     """
     Create and configure the MCPServer instance named 'synapse'.
 
-    Registers core connectivity and status tools, as well as read MCP tools:
-    search_vault, get_note, and get_graph_context.
+    Registers core connectivity and status tools, read MCP tools (search_vault,
+    get_note, get_graph_context), and write MCP tools (capture_thought, propose_edit).
     """
     server = MCPServer(name="synapse")
     if context is not None:
@@ -346,10 +378,11 @@ def create_mcp_server(context: ServerContext | None = None) -> MCPServer:
             "watcher_running": ctx.watcher.is_running if ctx.watcher else False,
         }
 
-    # Register read MCP tools: search_vault, get_note, get_graph_context
-    from synapse.tools.definitions import register_read_tools
+    # Register read and write MCP tools
+    from synapse.tools.definitions import register_read_tools, register_write_tools
 
     register_read_tools(server, context)
+    register_write_tools(server, context)
 
     return server
 

@@ -23,6 +23,9 @@ from synapse.graph.traverse import expand_subgraph
 from synapse.indexer.frontmatter import parse_frontmatter
 from synapse.retrieval.hybrid import hybrid_search
 from synapse.storage.graph_store import _normalize_path
+from synapse.write.git_manager import GitManagerError, VaultNotGitRepositoryError
+from synapse.write.patcher import PatchError
+from synapse.write.proposer import NoteProposer
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -42,6 +45,14 @@ class PathTraversalError(ToolExecutionError, ValueError):
 
 class NoteNotFoundError(ToolExecutionError, FileNotFoundError):
     """Raised when the requested note does not exist in the vault."""
+
+
+class VaultGitError(ToolExecutionError, VaultNotGitRepositoryError):
+    """Raised when git worktree operations fail due to non-git vault or git error."""
+
+
+class PatchToolError(ToolExecutionError, PatchError):
+    """Raised when patch application fails in a write tool."""
 
 
 # Pydantic Schemas for Tool Inputs and Outputs
@@ -106,6 +117,59 @@ class GraphContextResult(BaseModel):
     adjacent_note_summaries: list[dict[str, Any]]
     nodes_count: int
     edges_count: int
+
+
+class CaptureThoughtParams(BaseModel):
+    """Validated input parameters for capture_thought MCP write tool."""
+
+    title: str = Field(description="Title of the thought or note to capture")
+    content: str = Field(description="Main body content or summary of the thought")
+    reasoning: str = Field(description="Agent's reasoning or context for creating this note")
+    tags: list[str] = Field(default_factory=list, description="Optional tags for the note")
+    links: list[str] = Field(default_factory=list, description="Optional wikilinks or target notes")
+    agent_id: str = Field(default="agent", description="Identifier of proposing agent")
+    session_id: str = Field(default="default", description="Session ID for branch isolation")
+    folder: str = Field(default="", description="Optional subfolder in vault to store note")
+
+
+class CaptureThoughtResult(BaseModel):
+    """Structured result payload from capture_thought MCP tool."""
+
+    status: str = Field(default="staged", description="Staging status (e.g. 'staged')")
+    branch: str = Field(description="Git branch name where changes are staged")
+    note_path: str = Field(description="Relative path of the created note file")
+    commit_sha: str = Field(description="Commit SHA of the staged changes")
+    diff_preview: str = Field(description="Unified diff preview comparing branch to base")
+    message: str = Field(
+        default="Draft staged on agent branch awaiting review.",
+        description="Human-readable status message",
+    )
+
+
+class ProposeEditParams(BaseModel):
+    """Validated input parameters for propose_edit MCP write tool."""
+
+    note_path: str = Field(description="Relative path of the note to edit in the vault")
+    diff_or_patch: str = Field(
+        description="Unified diff or search/replace block patch specifying changes"
+    )
+    reasoning: str = Field(description="Agent's reasoning or justification for the edit")
+    agent_id: str = Field(default="agent", description="Identifier of proposing agent")
+    session_id: str = Field(default="default", description="Session ID for branch isolation")
+
+
+class ProposeEditResult(BaseModel):
+    """Structured result payload from propose_edit MCP tool."""
+
+    status: str = Field(default="staged", description="Staging status (e.g. 'staged')")
+    branch: str = Field(description="Git branch name where changes are staged")
+    note_path: str = Field(description="Relative path of the edited note file")
+    commit_sha: str = Field(description="Commit SHA of the staged changes")
+    diff_preview: str = Field(description="Unified diff preview comparing branch to base")
+    message: str = Field(
+        default="Edit staged on agent branch awaiting review.",
+        description="Human-readable status message",
+    )
 
 
 # Execution Implementations
@@ -408,6 +472,129 @@ def execute_get_graph_context(
     return result.model_dump()
 
 
+def execute_capture_thought(
+    context: ServerContext,
+    title: str,
+    content: str,
+    reasoning: str,
+    tags: list[str] | None = None,
+    links: list[str] | None = None,
+    agent_id: str = "agent",
+    session_id: str = "default",
+    folder: str = "",
+) -> dict[str, Any]:
+    """
+    Execute capture_thought: stage a new atomic note on an isolated agent git branch.
+
+    Args:
+        context: Active ServerContext coordinator.
+        title: Note title.
+        content: Main body content.
+        reasoning: Agent's rationale for capturing this thought.
+        tags: Optional tags list.
+        links: Optional wikilinks list.
+        agent_id: Identifier of the proposing agent.
+        session_id: Session identifier.
+        folder: Optional vault subfolder.
+
+    Returns:
+        Structured result dict matching CaptureThoughtResult.
+    """
+    git_mgr = context.git_manager
+    if git_mgr is None:
+        try:
+            git_mgr = context.get_git_manager()
+        except VaultNotGitRepositoryError as e:
+            raise VaultGitError(str(e)) from e
+        except Exception as e:
+            raise VaultGitError(f"Failed to access Git worktree manager: {e}") from e
+
+    proposer = NoteProposer(git_manager=git_mgr)
+    try:
+        result = proposer.propose_capture(
+            title=title,
+            content=content,
+            reasoning=reasoning,
+            tags=tags,
+            links=links,
+            agent_id=agent_id,
+            session_id=session_id,
+            folder=folder,
+        )
+        return CaptureThoughtResult(**result).model_dump()
+    except (PathTraversalError, ValueError) as e:
+        if isinstance(e, ToolExecutionError):
+            raise
+        raise PathTraversalError(str(e)) from e
+    except VaultNotGitRepositoryError as e:
+        if isinstance(e, ToolExecutionError):
+            raise
+        raise VaultGitError(str(e)) from e
+    except GitManagerError as e:
+        raise ToolExecutionError(f"Git operation failed: {e}") from e
+
+
+def execute_propose_edit(
+    context: ServerContext,
+    note_path: str,
+    diff_or_patch: str | dict[str, Any] | list[dict[str, Any]],
+    reasoning: str,
+    agent_id: str = "agent",
+    session_id: str = "default",
+) -> dict[str, Any]:
+    """
+    Execute propose_edit: apply patch and stage edit on an isolated agent git branch.
+
+    Args:
+        context: Active ServerContext coordinator.
+        note_path: Relative path of the note to edit.
+        diff_or_patch: Unified diff or search/replace blocks or structured dict.
+        reasoning: Agent's rationale for proposing this edit.
+        agent_id: Identifier of the proposing agent.
+        session_id: Session identifier.
+
+    Returns:
+        Structured result dict matching ProposeEditResult.
+    """
+    git_mgr = context.git_manager
+    if git_mgr is None:
+        try:
+            git_mgr = context.get_git_manager()
+        except VaultNotGitRepositoryError as e:
+            raise VaultGitError(str(e)) from e
+        except Exception as e:
+            raise VaultGitError(f"Failed to access Git worktree manager: {e}") from e
+
+    proposer = NoteProposer(git_manager=git_mgr)
+    try:
+        result = proposer.propose_edit(
+            note_path=note_path,
+            diff_or_patch=diff_or_patch,
+            reasoning=reasoning,
+            agent_id=agent_id,
+            session_id=session_id,
+        )
+        return ProposeEditResult(**result).model_dump()
+    except (PathTraversalError, ValueError) as e:
+        if isinstance(e, ToolExecutionError):
+            raise
+        raise PathTraversalError(str(e)) from e
+    except (NoteNotFoundError, FileNotFoundError) as e:
+        if isinstance(e, ToolExecutionError):
+            raise
+        raise NoteNotFoundError(str(e)) from e
+    except PatchError as e:
+        if isinstance(e, ToolExecutionError):
+            raise
+        raise PatchToolError(str(e)) from e
+    except VaultNotGitRepositoryError as e:
+        if isinstance(e, ToolExecutionError):
+            raise
+        raise VaultGitError(str(e)) from e
+    except GitManagerError as e:
+        raise ToolExecutionError(f"Git operation failed: {e}") from e
+
+
 # Context Management and Tool Registration
 
 
@@ -533,6 +720,112 @@ def register_read_tools(server: MCPServer, context: ServerContext | None = None)
     cast(Any, server)._synapse_read_tools_registered = True
 
 
+def register_write_tools(server: MCPServer, context: ServerContext | None = None) -> None:
+    """
+    Attach write-oriented MCP tools (capture_thought, propose_edit) to an MCPServer.
+
+    Args:
+        server: FastMCP / MCPServer instance to register tools on.
+        context: Optional ServerContext instance coordinating application state.
+    """
+    if context is not None:
+        cast(Any, server)._synapse_context = context
+        set_current_context(context)
+
+    # Avoid duplicate tool registrations on the same MCPServer
+    if getattr(server, "_synapse_write_tools_registered", False):
+        return
+
+    @server.tool(
+        name="capture_thought",
+        description=(
+            "Capture a new atomic thought, finding, or concept as an Obsidian markdown note. "
+            "Stages the new note on an isolated session branch in the shadow git worktree "
+            "without modifying the user's primary vault branch or working directory, returning "
+            "a structured diff preview and commit metadata."
+        ),
+    )
+    def capture_thought_tool(
+        title: str,
+        content: str,
+        reasoning: str,
+        tags: list[str] | None = None,
+        links: list[str] | None = None,
+        agent_id: str = "agent",
+        session_id: str = "default",
+        folder: str = "",
+    ) -> dict[str, Any]:
+        """
+        Capture and stage a new note on an isolated agent git branch.
+
+        Args:
+            title: Human-readable note title.
+            content: Main body content of the note.
+            reasoning: Rationale or context for creating this note.
+            tags: Optional list of tags.
+            links: Optional list of wikilinks or reference targets.
+            agent_id: Identifier of the proposing agent (default: 'agent').
+            session_id: Session identifier for branch isolation (default: 'default').
+            folder: Optional subfolder in the vault where the note will reside.
+
+        Returns:
+            Dictionary containing status, branch, note_path, commit_sha, diff_preview, and message.
+        """
+        ctx = _resolve_context(server, context)
+        return execute_capture_thought(
+            ctx,
+            title=title,
+            content=content,
+            reasoning=reasoning,
+            tags=tags or [],
+            links=links or [],
+            agent_id=agent_id,
+            session_id=session_id,
+            folder=folder,
+        )
+
+    @server.tool(
+        name="propose_edit",
+        description=(
+            "Propose modifications to an existing vault note using a unified diff or "
+            "search/replace block patch. Stages the patch non-destructively on an isolated "
+            "agent session branch in the shadow git worktree, preserving user frontmatter "
+            "and returning a structured diff preview."
+        ),
+    )
+    def propose_edit_tool(
+        note_path: str,
+        diff_or_patch: str,
+        reasoning: str,
+        agent_id: str = "agent",
+        session_id: str = "default",
+    ) -> dict[str, Any]:
+        """
+        Propose and stage an edit to an existing note on an isolated agent git branch.
+
+        Args:
+            note_path: Relative path of the note to edit in the vault.
+            diff_or_patch: Unified diff or search/replace block patch specifying changes.
+            reasoning: Agent's reasoning or justification for the edit.
+            agent_id: Identifier of the proposing agent (default: 'agent').
+            session_id: Session identifier for branch isolation (default: 'default').
+
+        Returns:
+            Dictionary containing status, branch, note_path, commit_sha, diff_preview, and message.
+        """
+        ctx = _resolve_context(server, context)
+        return execute_propose_edit(
+            ctx,
+            note_path=note_path,
+            diff_or_patch=diff_or_patch,
+            reasoning=reasoning,
+            agent_id=agent_id,
+            session_id=session_id,
+        )
+
+    cast(Any, server)._synapse_write_tools_registered = True
+
+
 # Standalone / direct call wrappers
 
 
@@ -566,23 +859,80 @@ def get_graph_context(
     return execute_get_graph_context(ctx, note_path=note_path, depth=depth)
 
 
+def capture_thought(
+    title: str,
+    content: str,
+    reasoning: str,
+    tags: list[str] | None = None,
+    links: list[str] | None = None,
+    agent_id: str = "agent",
+    session_id: str = "default",
+    folder: str = "",
+    context: ServerContext | None = None,
+) -> dict[str, Any]:
+    """Standalone/direct invocation of capture_thought."""
+    ctx = _resolve_context(context=context)
+    return execute_capture_thought(
+        ctx,
+        title=title,
+        content=content,
+        reasoning=reasoning,
+        tags=tags or [],
+        links=links or [],
+        agent_id=agent_id,
+        session_id=session_id,
+        folder=folder,
+    )
+
+
+def propose_edit(
+    note_path: str,
+    diff_or_patch: str | dict[str, Any] | list[dict[str, Any]],
+    reasoning: str,
+    agent_id: str = "agent",
+    session_id: str = "default",
+    context: ServerContext | None = None,
+) -> dict[str, Any]:
+    """Standalone/direct invocation of propose_edit."""
+    ctx = _resolve_context(context=context)
+    return execute_propose_edit(
+        ctx,
+        note_path=note_path,
+        diff_or_patch=diff_or_patch,
+        reasoning=reasoning,
+        agent_id=agent_id,
+        session_id=session_id,
+    )
+
+
 __all__ = [
+    "CaptureThoughtParams",
+    "CaptureThoughtResult",
     "GetGraphContextParams",
     "GetNoteParams",
     "GraphContextResult",
     "NoteContentResult",
     "NoteNotFoundError",
+    "PatchToolError",
     "PathTraversalError",
+    "ProposeEditParams",
+    "ProposeEditResult",
     "SearchResultItem",
     "SearchVaultParams",
     "ToolExecutionError",
+    "VaultGitError",
+    "capture_thought",
+    "execute_capture_thought",
     "execute_get_graph_context",
     "execute_get_note",
+    "execute_propose_edit",
     "execute_search_vault",
     "get_current_context",
     "get_graph_context",
     "get_note",
+    "propose_edit",
     "register_read_tools",
+    "register_write_tools",
     "search_vault",
     "set_current_context",
 ]

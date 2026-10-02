@@ -10,16 +10,30 @@ from synapse.models import (
     Subgraph,
 )
 from synapse.server import ServerContext, server
-from synapse.tools import get_graph_context, get_note, register_read_tools, search_vault
+from synapse.tools import (
+    capture_thought,
+    get_graph_context,
+    get_note,
+    propose_edit,
+    register_read_tools,
+    register_write_tools,
+    search_vault,
+)
 from synapse.write import (
     AgentNoteFrontmatter,
     AmbiguousMatchError,
+    EditProposer,
     GitManager,
     GitWorktreeManager,
+    NoteNotFoundError,
+    NoteProposer,
     PatchApplicationError,
     PatchError,
     PatchFormatError,
+    PathTraversalError,
+    Proposer,
     TargetNotFoundError,
+    ThoughtProposer,
     VaultNotGitRepositoryError,
     WorktreeError,
     apply_patch,
@@ -48,7 +62,10 @@ __all__ = [
     "get_graph_context",
     "get_note",
     "register_read_tools",
+    "register_write_tools",
     "search_vault",
+    "capture_thought",
+    "propose_edit",
     "GitManager",
     "GitWorktreeManager",
     "VaultNotGitRepositoryError",
@@ -66,4 +83,10 @@ __all__ = [
     "apply_unified_diff",
     "apply_search_replace",
     "generate_unified_diff",
+    "NoteProposer",
+    "Proposer",
+    "ThoughtProposer",
+    "EditProposer",
+    "PathTraversalError",
+    "NoteNotFoundError",
 ]
