@@ -17,7 +17,7 @@ import sys
 import threading
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -172,7 +172,14 @@ class ServerContext:
         self.is_running: bool = False
 
         # Attach or construct MCPServer instance
-        self.mcp_server: MCPServer = mcp_server or create_mcp_server(self)
+        if mcp_server is not None:
+            self.mcp_server = mcp_server
+            cast(Any, self.mcp_server)._synapse_context = self
+            from synapse.tools.definitions import register_read_tools
+
+            register_read_tools(self.mcp_server, self)
+        else:
+            self.mcp_server = create_mcp_server(self)
 
     def _populate_bm25_from_vector_store(self) -> int:
         """Synchronize BM25 lexical index with all stored chunk records in LanceDB."""
@@ -307,9 +314,12 @@ def create_mcp_server(context: ServerContext | None = None) -> MCPServer:
     """
     Create and configure the MCPServer instance named 'synapse'.
 
-    Registers core connectivity and status tools.
+    Registers core connectivity and status tools, as well as read MCP tools:
+    search_vault, get_note, and get_graph_context.
     """
     server = MCPServer(name="synapse")
+    if context is not None:
+        cast(Any, server)._synapse_context = context
 
     @server.tool(name="ping", description="Verify Synapse MCP server health and connection status.")
     def ping() -> str:
@@ -319,7 +329,8 @@ def create_mcp_server(context: ServerContext | None = None) -> MCPServer:
     @server.tool(name="status", description="Get Synapse server and index status information.")
     def status() -> dict[str, Any]:
         """Get Synapse server and index status information."""
-        if context is None:
+        ctx = getattr(server, "_synapse_context", context)
+        if ctx is None:
             return {
                 "name": "synapse",
                 "version": "0.1.0",
@@ -328,12 +339,17 @@ def create_mcp_server(context: ServerContext | None = None) -> MCPServer:
         return {
             "name": "synapse",
             "version": "0.1.0",
-            "status": "running" if context.is_running else "initialized",
-            "vault_path": str(context.vault_path),
-            "vector_chunks_count": context.vector_store.count(),
-            "bm25_chunks_count": context.bm25_index.count(),
-            "watcher_running": context.watcher.is_running if context.watcher else False,
+            "status": "running" if ctx.is_running else "initialized",
+            "vault_path": str(ctx.vault_path),
+            "vector_chunks_count": ctx.vector_store.count(),
+            "bm25_chunks_count": ctx.bm25_index.count(),
+            "watcher_running": ctx.watcher.is_running if ctx.watcher else False,
         }
+
+    # Register read MCP tools: search_vault, get_note, get_graph_context
+    from synapse.tools.definitions import register_read_tools
+
+    register_read_tools(server, context)
 
     return server
 

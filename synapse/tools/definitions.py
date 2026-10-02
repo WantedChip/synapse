@@ -1,0 +1,588 @@
+"""
+Read-oriented MCP tools implementation for Synapse.
+
+Exposes:
+- `search_vault`: Hybrid dense vector + sparse BM25 retrieval with graph re-ranking
+  and tag filtering.
+- `get_note`: Strict-sandboxed raw note body and frontmatter reading with path traversal defense.
+- `get_graph_context`: Topological k-hop expansion around a note with backlinks, outgoing links,
+  shared tag connections, and adjacent note summaries.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BaseModel, Field
+
+from synapse.graph.builder import extract_title_from_markdown
+from synapse.graph.traverse import expand_subgraph
+from synapse.indexer.frontmatter import parse_frontmatter
+from synapse.retrieval.hybrid import hybrid_search
+from synapse.storage.graph_store import _normalize_path
+
+if TYPE_CHECKING:
+    from mcp.server.mcpserver import MCPServer
+
+    from synapse.server import ServerContext
+
+logger = logging.getLogger(__name__)
+
+
+class ToolExecutionError(ToolError):
+    """Base exception for Synapse tool execution errors."""
+
+
+class PathTraversalError(ToolExecutionError, ValueError):
+    """Raised when a note path attempts directory traversal outside the configured vault."""
+
+
+class NoteNotFoundError(ToolExecutionError, FileNotFoundError):
+    """Raised when the requested note does not exist in the vault."""
+
+
+# Pydantic Schemas for Tool Inputs and Outputs
+
+
+class SearchVaultParams(BaseModel):
+    """Validated input parameters for search_vault MCP tool."""
+
+    query: str = Field(description="Search query string")
+    top_k: int = Field(default=5, ge=1, description="Maximum number of results to return")
+    tag_filter: str | None = Field(
+        default=None,
+        description="Optional tag filter (case-insensitive, '#' optional)",
+    )
+
+
+class SearchResultItem(BaseModel):
+    """Structured result item from hybrid vault search."""
+
+    note_path: str
+    header_path: str | None = None
+    content_snippet: str
+    score: float
+    vector_score: float | None = None
+    bm25_score: float | None = None
+    graph_boost: float = 0.0
+    status: str = "draft"
+
+
+class GetNoteParams(BaseModel):
+    """Validated input parameters for get_note MCP tool."""
+
+    note_path: str = Field(description="Relative path of the note within the vault")
+
+
+class NoteContentResult(BaseModel):
+    """Structured note content and metadata result."""
+
+    path: str
+    title: str
+    frontmatter: dict[str, Any]
+    body: str
+    mtime: float
+
+
+class GetGraphContextParams(BaseModel):
+    """Validated input parameters for get_graph_context MCP tool."""
+
+    note_path: str = Field(description="Relative path of the seed note")
+    depth: int = Field(default=1, ge=1, description="Depth of graph expansion (k-hops, default 1)")
+
+
+class GraphContextResult(BaseModel):
+    """Structured graph context result."""
+
+    note_path: str
+    depth: int
+    incoming_backlinks: list[dict[str, Any]]
+    outgoing_wikilinks: list[dict[str, Any]]
+    outgoing_links: list[dict[str, Any]]
+    shared_tag_connections: dict[str, list[str]]
+    adjacent_note_summaries: list[dict[str, Any]]
+    nodes_count: int
+    edges_count: int
+
+
+# Execution Implementations
+
+
+def execute_search_vault(
+    context: ServerContext,
+    query: str,
+    top_k: int = 5,
+    tag_filter: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Execute hybrid search (dense vector + sparse BM25) with graph re-ranking and tag filtering.
+
+    Args:
+        context: Active ServerContext coordinator.
+        query: Search query text.
+        top_k: Maximum number of ranked results to return.
+        tag_filter: Optional tag filter (case-insensitive, '#' optional).
+
+    Returns:
+        List of structured result dicts containing: note_path, header_path, content_snippet,
+        score, vector_score, bm25_score, graph_boost, and status.
+    """
+    if not query or not query.strip() or top_k <= 0:
+        return []
+
+    clean_tag = (
+        tag_filter.strip().lstrip("#").lower() if tag_filter and tag_filter.strip() else None
+    )
+
+    # Fetch larger candidate pool if tag filter is active to ensure top_k matches can be found
+    fetch_limit = max(top_k * 5, 25) if clean_tag else max(top_k * 3, 20)
+
+    candidates = hybrid_search(
+        query=query,
+        top_k=fetch_limit,
+        vector_store=context.vector_store,
+        bm25_index=context.bm25_index,
+        embedder=context.embedder,
+        graph_store=context.graph_store,
+        channel_limit=fetch_limit,
+        rerank_alpha=context.config.rerank_alpha,
+    )
+
+    filtered: list[Any] = []
+    for c in candidates:
+        if clean_tag:
+            # Check candidate chunk tags
+            c_tags = [t.strip().lstrip("#").lower() for t in getattr(c, "tags", [])]
+            match = clean_tag in c_tags
+
+            # If not in chunk tags, check SQLite graph store node tags
+            if not match and context.graph_store is not None:
+                notes_with_tag = context.graph_store.get_notes_for_tag(clean_tag)
+                match = any(n.id == c.note_path for n in notes_with_tag)
+
+            if not match:
+                continue
+
+        filtered.append(c)
+
+    results: list[dict[str, Any]] = []
+    for item in filtered[:top_k]:
+        score_val = getattr(item, "final_score", item.score)
+        graph_boost = getattr(item, "graph_score", 0.0)
+        v_score = item.vector_score
+        b_score = item.bm25_score
+
+        res_item = SearchResultItem(
+            note_path=item.note_path,
+            header_path=item.header_path,
+            content_snippet=item.content,
+            score=round(float(score_val), 4),
+            vector_score=round(float(v_score), 4) if v_score is not None else None,
+            bm25_score=round(float(b_score), 4) if b_score is not None else None,
+            graph_boost=round(float(graph_boost), 4),
+            status=str(item.status),
+        )
+        results.append(res_item.model_dump())
+
+    return results
+
+
+def _resolve_note_file(vault_path: Path, note_path: str) -> tuple[Path, str]:
+    """
+    Validate and resolve note_path inside vault_path.
+
+    Raises:
+        PathTraversalError: If note_path attempts to escape the vault directory.
+        NoteNotFoundError: If the note file does not exist.
+    """
+    if not note_path or not note_path.strip():
+        raise PathTraversalError("Note path cannot be empty.")
+
+    vault_dir = vault_path.resolve()
+    raw_p = Path(note_path)
+
+    if raw_p.is_absolute():
+        target = raw_p.resolve()
+    else:
+        target = (vault_dir / raw_p).resolve()
+
+    # Path traversal check
+    try:
+        rel = target.relative_to(vault_dir)
+    except ValueError as err:
+        raise PathTraversalError(
+            f"Path traversal detected: '{note_path}' resolves outside the vault directory."
+        ) from err
+
+    # Prevent accessing vault directory root as a note
+    if target == vault_dir or target.is_dir():
+        raise NoteNotFoundError(f"Path '{note_path}' is a directory, not a note file.")
+
+    # If file doesn't exist, try appending .md extension
+    if not target.is_file() and not target.name.endswith(".md"):
+        candidate_md = target.with_suffix(".md")
+        if candidate_md.is_file():
+            target = candidate_md
+            rel = target.relative_to(vault_dir)
+
+    if not target.is_file():
+        raise NoteNotFoundError(f"Note '{note_path}' does not exist in vault.")
+
+    norm_rel = _normalize_path(str(rel))
+    return target, norm_rel
+
+
+def execute_get_note(
+    context: ServerContext,
+    note_path: str,
+) -> dict[str, Any]:
+    """
+    Read raw markdown and parsed frontmatter for a note within the configured vault.
+
+    Guarantees strict path traversal validation and returns structured note information.
+
+    Args:
+        context: Active ServerContext coordinator.
+        note_path: Relative path to note file in vault.
+
+    Returns:
+        Dict with path, title, frontmatter, body, and file mtime.
+    """
+    target_file, norm_rel = _resolve_note_file(context.vault_path, note_path)
+
+    try:
+        content = target_file.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        content = target_file.read_text(encoding="utf-8", errors="replace")
+
+    stat = target_file.stat()
+    mtime = float(stat.st_mtime)
+
+    metadata, body = parse_frontmatter(content)
+    title = metadata.title or extract_title_from_markdown(content) or target_file.stem
+    fm_dict = metadata.model_dump(mode="json")
+
+    result = NoteContentResult(
+        path=norm_rel,
+        title=title,
+        frontmatter=fm_dict,
+        body=body,
+        mtime=mtime,
+    )
+    return result.model_dump()
+
+
+def execute_get_graph_context(
+    context: ServerContext,
+    note_path: str,
+    depth: int = 1,
+) -> dict[str, Any]:
+    """
+    Perform topological k-hop expansion around a note to retrieve graph context.
+
+    Returns incoming backlinks, outgoing wikilinks, shared tag connections, and
+    adjacent note summaries.
+
+    Args:
+        context: Active ServerContext coordinator.
+        note_path: Relative path of the seed note.
+        depth: Number of hops to traverse in the graph (default: 1).
+
+    Returns:
+        Dict with note_path, depth, incoming_backlinks, outgoing_wikilinks,
+        shared_tag_connections, adjacent_note_summaries, nodes_count, edges_count.
+    """
+    if not note_path or not note_path.strip():
+        raise PathTraversalError("Note path cannot be empty.")
+
+    vault_dir = context.vault_path.resolve()
+    raw_p = Path(note_path)
+    if raw_p.is_absolute():
+        target = raw_p.resolve()
+    else:
+        target = (vault_dir / raw_p).resolve()
+
+    # Traversal attack check
+    try:
+        rel = target.relative_to(vault_dir)
+    except ValueError as err:
+        raise PathTraversalError(
+            f"Path traversal detected: '{note_path}' resolves outside the vault directory."
+        ) from err
+
+    norm_path = _normalize_path(str(rel))
+    if not norm_path.endswith(".md"):
+        candidate_md = vault_dir / f"{norm_path}.md"
+        if candidate_md.is_file():
+            norm_path = f"{norm_path}.md"
+
+    # Check note existence (either file exists or node exists in graph store)
+    file_exists = (vault_dir / norm_path).is_file()
+    node_exists = (
+        context.graph_store.get_node(norm_path) is not None if context.graph_store else False
+    )
+
+    if not file_exists and not node_exists:
+        raise NoteNotFoundError(f"Note '{note_path}' does not exist in vault or graph store.")
+
+    effective_depth = max(1, int(depth))
+
+    subgraph = expand_subgraph(
+        graph_store=context.graph_store,
+        seed_notes=[norm_path],
+        max_depth=effective_depth,
+        direction="both",
+        include_unresolved=True,
+        edge_types=None,  # Expand all edges (wikilinks, tags)
+    )
+
+    # Incoming backlinks pointing to this note
+    incoming_edges = subgraph.get_incoming_edges(norm_path)
+    incoming_backlinks = [
+        {
+            "source": e.source_id,
+            "source_path": e.source_id,
+            "context_snippet": e.context_snippet,
+            "weight": e.weight,
+        }
+        for e in incoming_edges
+        if e.type == "wikilink"
+    ]
+
+    # Outgoing wikilinks from this note
+    outgoing_edges = subgraph.get_outgoing_edges(norm_path)
+    outgoing_wikilinks = [
+        {
+            "target": e.target_id,
+            "target_path": e.target_id,
+            "context_snippet": e.context_snippet,
+            "weight": e.weight,
+        }
+        for e in outgoing_edges
+        if e.type == "wikilink"
+    ]
+
+    # Shared tag connections: find tags of the current note and other notes sharing them
+    seed_node = subgraph.get_node(norm_path) or (
+        context.graph_store.get_node(norm_path) if context.graph_store else None
+    )
+    raw_tags = seed_node.tags if seed_node else []
+    clean_tags = [t.strip().lstrip("#") for t in raw_tags if t and t.strip()]
+
+    shared_tag_connections: dict[str, list[str]] = {}
+    if context.graph_store:
+        for tag in clean_tags:
+            notes_with_tag = context.graph_store.get_notes_for_tag(tag)
+            shared_notes = sorted(n.id for n in notes_with_tag if n.id != norm_path)
+            shared_tag_connections[tag] = shared_notes
+
+    # Adjacent note summaries
+    adjacent_summaries: list[dict[str, Any]] = []
+    for node in subgraph.nodes:
+        if node.id == norm_path:
+            continue
+        summary_item = {
+            "note_path": node.path or node.id,
+            "title": node.title,
+            "status": node.status,
+            "tags": node.tags,
+            "mtime": node.mtime,
+            "node_type": getattr(node, "node_type", "note"),
+        }
+        adjacent_summaries.append(summary_item)
+
+    result = GraphContextResult(
+        note_path=norm_path,
+        depth=effective_depth,
+        incoming_backlinks=incoming_backlinks,
+        outgoing_wikilinks=outgoing_wikilinks,
+        outgoing_links=outgoing_wikilinks,
+        shared_tag_connections=shared_tag_connections,
+        adjacent_note_summaries=adjacent_summaries,
+        nodes_count=len(subgraph.nodes),
+        edges_count=len(subgraph.edges),
+    )
+    return result.model_dump()
+
+
+# Context Management and Tool Registration
+
+
+_current_context: ServerContext | None = None
+
+
+def set_current_context(context: ServerContext | None) -> None:
+    """Set the module-level active ServerContext for standalone tool invocations."""
+    global _current_context
+    _current_context = context
+
+
+def get_current_context() -> ServerContext | None:
+    """Get the module-level active ServerContext."""
+    return _current_context
+
+
+def _resolve_context(server: Any = None, context: ServerContext | None = None) -> ServerContext:
+    """Resolve active ServerContext from parameters, server attributes, or global context."""
+    if context is not None:
+        return context
+    if server is not None:
+        server_ctx = getattr(server, "_synapse_context", None)
+        if server_ctx is not None:
+            return server_ctx  # type: ignore[no-any-return]
+    if _current_context is not None:
+        return _current_context
+    raise RuntimeError("No active ServerContext available for Synapse read tools.")
+
+
+def register_read_tools(server: MCPServer, context: ServerContext | None = None) -> None:
+    """
+    Attach read-oriented MCP tools (search_vault, get_note, get_graph_context) to an MCPServer.
+
+    Args:
+        server: FastMCP / MCPServer instance to register tools on.
+        context: Optional ServerContext instance coordinating application state.
+    """
+    if context is not None:
+        cast(Any, server)._synapse_context = context
+        set_current_context(context)
+
+    # Avoid duplicate tool registrations on the same MCPServer
+    if getattr(server, "_synapse_read_tools_registered", False):
+        return
+
+    @server.tool(
+        name="search_vault",
+        description=(
+            "Execute hybrid retrieval (dense vector similarity + sparse BM25 keyword matching) "
+            "with topological graph centrality re-ranking over notes in the Obsidian vault. "
+            "Optionally filters candidates by note tag (case-insensitive, '#' optional)."
+        ),
+    )
+    def search_vault_tool(
+        query: str,
+        top_k: int = 5,
+        tag_filter: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Search Obsidian vault notes using hybrid semantic and lexical retrieval.
+
+        Args:
+            query: Search query text.
+            top_k: Maximum number of ranked results to return (default: 5).
+            tag_filter: Optional tag filter (e.g. 'project/synapse' or '#backend').
+
+        Returns:
+            List of result dicts with note_path, header_path, content_snippet, score,
+            vector_score, bm25_score, graph_boost, and status.
+        """
+        ctx = _resolve_context(server, context)
+        return execute_search_vault(ctx, query=query, top_k=top_k, tag_filter=tag_filter)
+
+    @server.tool(
+        name="get_note",
+        description=(
+            "Read raw markdown content and parsed frontmatter for a specific note in the vault. "
+            "Strictly validates the note path to prevent path traversal attacks."
+        ),
+    )
+    def get_note_tool(
+        note_path: str,
+    ) -> dict[str, Any]:
+        """
+        Retrieve note content, metadata, and body from the vault.
+
+        Args:
+            note_path: Relative path to the markdown note file (e.g. 'Concepts/Architecture.md').
+
+        Returns:
+            Dictionary containing path, title, frontmatter, body, and file mtime.
+        """
+        ctx = _resolve_context(server, context)
+        return execute_get_note(ctx, note_path=note_path)
+
+    @server.tool(
+        name="get_graph_context",
+        description=(
+            "Expand the topological knowledge graph around a note up to k hops. "
+            "Returns incoming backlinks, outgoing wikilinks, shared tag connections, "
+            "and adjacent note summaries."
+        ),
+    )
+    def get_graph_context_tool(
+        note_path: str,
+        depth: int = 1,
+    ) -> dict[str, Any]:
+        """
+        Retrieve topological graph neighborhood and connections around a note.
+
+        Args:
+            note_path: Relative path of the origin seed note.
+            depth: Number of hops to traverse in the graph (default: 1).
+
+        Returns:
+            Dictionary with incoming_backlinks, outgoing_wikilinks, shared_tag_connections,
+            and adjacent_note_summaries.
+        """
+        ctx = _resolve_context(server, context)
+        return execute_get_graph_context(ctx, note_path=note_path, depth=depth)
+
+    cast(Any, server)._synapse_read_tools_registered = True
+
+
+# Standalone / direct call wrappers
+
+
+def search_vault(
+    query: str,
+    top_k: int = 5,
+    tag_filter: str | None = None,
+    context: ServerContext | None = None,
+) -> list[dict[str, Any]]:
+    """Standalone/direct invocation of search_vault."""
+    ctx = _resolve_context(context=context)
+    return execute_search_vault(ctx, query=query, top_k=top_k, tag_filter=tag_filter)
+
+
+def get_note(
+    note_path: str,
+    context: ServerContext | None = None,
+) -> dict[str, Any]:
+    """Standalone/direct invocation of get_note."""
+    ctx = _resolve_context(context=context)
+    return execute_get_note(ctx, note_path=note_path)
+
+
+def get_graph_context(
+    note_path: str,
+    depth: int = 1,
+    context: ServerContext | None = None,
+) -> dict[str, Any]:
+    """Standalone/direct invocation of get_graph_context."""
+    ctx = _resolve_context(context=context)
+    return execute_get_graph_context(ctx, note_path=note_path, depth=depth)
+
+
+__all__ = [
+    "GetGraphContextParams",
+    "GetNoteParams",
+    "GraphContextResult",
+    "NoteContentResult",
+    "NoteNotFoundError",
+    "PathTraversalError",
+    "SearchResultItem",
+    "SearchVaultParams",
+    "ToolExecutionError",
+    "execute_get_graph_context",
+    "execute_get_note",
+    "execute_search_vault",
+    "get_current_context",
+    "get_graph_context",
+    "get_note",
+    "register_read_tools",
+    "search_vault",
+    "set_current_context",
+]

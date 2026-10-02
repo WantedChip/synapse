@@ -10,6 +10,7 @@ from synapse.models import (
     Subgraph,
 )
 from synapse.server import ServerContext, server
+from synapse.tools import get_graph_context, get_note, register_read_tools, search_vault
 
 __version__ = "0.1.0"
 
@@ -25,4 +26,8 @@ __all__ = [
     "Subgraph",
     "ServerContext",
     "server",
+    "get_graph_context",
+    "get_note",
+    "register_read_tools",
+    "search_vault",
 ]
