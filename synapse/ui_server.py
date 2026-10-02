@@ -573,6 +573,8 @@ async def handle_merge(request: Request) -> JSONResponse:
             {
                 "status": "merged",
                 "commit": new_head,
+                "prev_commit": prev_head,
+                "branch": clean_branch,
                 "files_changed": changed_files,
             }
         )
@@ -650,6 +652,62 @@ async def handle_reject(request: Request) -> JSONResponse:
             "branch": clean_branch,
         }
     )
+
+
+async def handle_undo(request: Request) -> JSONResponse:
+    """POST /api/undo: Rolls back recent merge via git reset --hard to target commit or HEAD~1."""
+    context: ServerContext = request.app.state.context
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    git_mgr = context.git_manager
+    if git_mgr is None:
+        try:
+            git_mgr = context.get_git_manager()
+        except Exception as e:
+            return JSONResponse({"error": f"Git repository unavailable: {e}"}, status_code=500)
+
+    primary_repo = git_mgr.primary_repo
+    target_commit = body.get("target_commit")
+    branch = body.get("branch")
+
+    try:
+        prev_head = str(primary_repo.head.commit.hexsha)
+        if target_commit and isinstance(target_commit, str) and target_commit.strip():
+            primary_repo.git.reset("--hard", target_commit.strip())
+        else:
+            primary_repo.git.reset("--hard", "HEAD~1")
+        new_head = str(primary_repo.head.commit.hexsha)
+
+        if prev_head != new_head:
+            changed_names = primary_repo.git.diff("--name-only", prev_head, new_head).splitlines()
+            changed_files = [f.strip() for f in changed_names if f.strip()]
+        else:
+            changed_files = []
+
+        _incremental_reindex(context, changed_files)
+
+        context.ledger.record(
+            agent_id="human",
+            session_id="ui",
+            tool_name="undo_merge",
+            parameters={"branch": branch or "unknown", "reset_to": new_head},
+            result_summary=f"Rolled back merge from {prev_head[:7]} to {new_head[:7]}",
+        )
+
+        return JSONResponse(
+            {
+                "status": "undone",
+                "commit": new_head,
+                "branch": branch,
+                "files_reverted": changed_files,
+            }
+        )
+    except Exception as e:
+        logger.error(f"Error executing merge undo: {e}", exc_info=True)
+        return JSONResponse({"error": f"Failed to undo merge: {e}"}, status_code=500)
 
 
 async def handle_resolve_conflict(request: Request) -> JSONResponse:
@@ -976,6 +1034,12 @@ def _ensure_static_assets(ui_dir: Path) -> None:
 
     js_dir = ui_dir / "js"
     js_dir.mkdir(parents=True, exist_ok=True)
+    diff_js = js_dir / "diff.js"
+    if not diff_js.exists():
+        diff_js.write_text(
+            'console.log("Synapse Diff Viewer initialized.");\n',
+            encoding="utf-8",
+        )
     app_js = js_dir / "app.js"
     if not app_js.exists():
         app_js.write_text(
@@ -1129,6 +1193,7 @@ def create_ui_app(
         Route("/api/pending", handle_pending, methods=["GET"]),
         Route("/api/diff", handle_diff, methods=["GET"]),
         Route("/api/merge", handle_merge, methods=["POST"]),
+        Route("/api/undo", handle_undo, methods=["POST"]),
         Route("/api/reject", handle_reject, methods=["POST"]),
         Route("/api/resolve_conflict", handle_resolve_conflict, methods=["POST"]),
         Route("/api/graph", handle_graph, methods=["GET"]),

@@ -133,9 +133,18 @@
         <div class="stage-viewport" id="diff-stage" role="region" aria-label="Diff Viewport">
           <div class="diff-container" id="diff-container">
             <div class="diff-header">
-              <span class="diff-filename" id="diff-filename">No file selected</span>
-              <span class="badge-tag" id="diff-stats">+0 / -0</span>
+              <div class="diff-header-info">
+                <span class="diff-filename" id="diff-filename">No file selected</span>
+                <span class="badge-tag" id="diff-stats">+0 / -0</span>
+              </div>
+              <div class="diff-header-actions">
+                <div class="view-mode-toggle" role="group" aria-label="Diff View Mode">
+                  <button type="button" class="btn-toggle active" id="btn-mode-split" title="Side-by-Side Diff" aria-pressed="true">Split</button>
+                  <button type="button" class="btn-toggle" id="btn-mode-unified" title="Unified Inline Diff" aria-pressed="false">Unified</button>
+                </div>
+              </div>
             </div>
+            <div class="frontmatter-container hidden" id="frontmatter-container" aria-label="YAML Frontmatter Changes"></div>
             <div class="diff-lines" id="diff-lines">
               <div class="empty-state" style="padding: var(--space-8);">
                 <div class="empty-state-desc">Select an agent branch to load its side-by-side or unified diff.</div>
@@ -325,6 +334,7 @@
     <div class="sr-only" aria-live="assertive" id="aria-announcer-assertive"></div>
   </div>
 
+  <script src="/js/diff.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>

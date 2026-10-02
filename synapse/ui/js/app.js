@@ -1,127 +1,1029 @@
 /**
- * Synapse Review Cockpit — Vanilla JS Client Shell
+ * Synapse Review Cockpit — Vanilla JS Client Shell & State Router
+ * Implements Flow 1: Agent Branch Review & Clean Merge (Single-Keystroke A/R)
  */
 
 (function () {
   'use strict';
 
-  // State
+  // State Store
   const state = {
+    vaultPath: '',
+    branches: [],
+    selectedIndex: -1,
+    selectedBranch: null,
+    activeDiff: null,
     activeTab: 'pending',
     paletteOpen: false,
     rejectModalOpen: false,
+    diffMode: localStorage.getItem('synapse_diff_mode') || 'split',
+    lastMerge: null,
+    undoTimeout: null,
+    activeFileIndex: 0,
   };
 
-  // DOM Elements
-  const tabPending = document.getElementById('tab-pending');
-  const tabLedger = document.getElementById('tab-ledger');
-  const panelPending = document.getElementById('panel-pending');
-  const panelLedger = document.getElementById('panel-ledger');
+  // DOM Cache
+  const el = {
+    // Tabs & Panels
+    tabPending: document.getElementById('tab-pending'),
+    tabLedger: document.getElementById('tab-ledger'),
+    panelPending: document.getElementById('panel-pending'),
+    panelLedger: document.getElementById('panel-ledger'),
+    pendingCounter: document.getElementById('pending-counter'),
+    pendingQueue: document.getElementById('pending-queue'),
+    pendingEmpty: document.getElementById('pending-empty'),
+    vaultPathText: document.getElementById('vault-path-text'),
 
-  const paletteOverlay = document.getElementById('command-palette-overlay');
-  const paletteInput = document.getElementById('palette-search-input');
-  const searchTrigger = document.getElementById('btn-search-trigger');
+    // Center Stage Banner & Actions
+    activeAgentBadge: document.getElementById('active-agent-badge'),
+    activeBranchName: document.getElementById('active-branch-name'),
+    activeCommitSha: document.getElementById('active-commit-sha'),
+    btnMerge: document.getElementById('btn-merge'),
+    btnReject: document.getElementById('btn-reject'),
+    btnOpenObsidian: document.getElementById('btn-open-obsidian'),
 
-  const rejectOverlay = document.getElementById('reject-dialog-overlay');
-  const btnCancelReject = document.getElementById('btn-cancel-reject');
+    // Provenance Card
+    provenanceCard: document.getElementById('provenance-card'),
+    provenanceConfidence: document.getElementById('provenance-confidence'),
+    provenanceReasoningText: document.getElementById('provenance-reasoning-text'),
 
-  // Tab switching
-  function switchTab(tab) {
-    state.activeTab = tab;
-    if (tab === 'pending') {
-      tabPending.classList.add('active');
-      tabPending.setAttribute('aria-selected', 'true');
-      tabLedger.classList.remove('active');
-      tabLedger.setAttribute('aria-selected', 'false');
-      panelPending.classList.remove('hidden');
-      panelLedger.classList.add('hidden');
-    } else {
-      tabLedger.classList.add('active');
-      tabLedger.setAttribute('aria-selected', 'true');
-      tabPending.classList.remove('active');
-      tabPending.setAttribute('aria-selected', 'false');
-      panelLedger.classList.remove('hidden');
-      panelPending.classList.add('hidden');
+    // Diff Viewport
+    diffStage: document.getElementById('diff-stage'),
+    diffContainer: document.getElementById('diff-container'),
+    diffFilename: document.getElementById('diff-filename'),
+    diffStats: document.getElementById('diff-stats'),
+    btnModeSplit: document.getElementById('btn-mode-split'),
+    btnModeUnified: document.getElementById('btn-mode-unified'),
+    frontmatterContainer: document.getElementById('frontmatter-container'),
+    diffLines: document.getElementById('diff-lines'),
+
+    // Right Rail Note Inspector
+    metaNoteId: document.getElementById('meta-note-id'),
+    metaNoteStatus: document.getElementById('meta-note-status'),
+    metaSourceAgent: document.getElementById('meta-source-agent'),
+    metaConfidence: document.getElementById('meta-confidence'),
+    metaNoteTags: document.getElementById('meta-note-tags'),
+
+    // Bottom Status Tray
+    trayHeadSha: document.getElementById('tray-head-sha'),
+    trayUnmergedCount: document.getElementById('tray-unmerged-count'),
+
+    // Command Palette Modal
+    paletteOverlay: document.getElementById('command-palette-overlay'),
+    paletteSearchInput: document.getElementById('palette-search-input'),
+    paletteResults: document.getElementById('palette-results'),
+    searchTrigger: document.getElementById('btn-search-trigger'),
+
+    // Reject Modal
+    rejectOverlay: document.getElementById('reject-dialog-overlay'),
+    rejectBranchName: document.getElementById('reject-branch-name'),
+    btnCancelReject: document.getElementById('btn-cancel-reject'),
+    btnConfirmReject: document.getElementById('btn-confirm-reject'),
+
+    // Undo Toast
+    undoToast: document.getElementById('undo-toast'),
+    toastMessage: document.getElementById('toast-message'),
+    btnUndoAction: document.getElementById('btn-undo-action'),
+
+    // ARIA Live Announcers
+    ariaPolite: document.getElementById('aria-announcer-polite'),
+    ariaAssertive: document.getElementById('aria-announcer-assertive'),
+  };
+
+  /**
+   * Screen reader announcement helper.
+   */
+  function announce(message, priority = 'polite') {
+    const target = priority === 'assertive' ? el.ariaAssertive : el.ariaPolite;
+    if (target) {
+      target.textContent = '';
+      setTimeout(() => {
+        target.textContent = message;
+      }, 50);
     }
   }
 
-  if (tabPending && tabLedger) {
-    tabPending.addEventListener('click', () => switchTab('pending'));
-    tabLedger.addEventListener('click', () => switchTab('ledger'));
+  /**
+   * Tab switching: Pending Branches vs Session Ledger.
+   */
+  function switchTab(tab) {
+    state.activeTab = tab;
+    if (tab === 'pending') {
+      if (el.tabPending) {
+        el.tabPending.classList.add('active');
+        el.tabPending.setAttribute('aria-selected', 'true');
+      }
+      if (el.tabLedger) {
+        el.tabLedger.classList.remove('active');
+        el.tabLedger.setAttribute('aria-selected', 'false');
+      }
+      if (el.panelPending) el.panelPending.classList.remove('hidden');
+      if (el.panelLedger) el.panelLedger.classList.add('hidden');
+    } else {
+      if (el.tabLedger) {
+        el.tabLedger.classList.add('active');
+        el.tabLedger.setAttribute('aria-selected', 'true');
+      }
+      if (el.tabPending) {
+        el.tabPending.classList.remove('active');
+        el.tabPending.setAttribute('aria-selected', 'false');
+      }
+      if (el.panelLedger) el.panelLedger.classList.remove('hidden');
+      if (el.panelPending) el.panelPending.classList.add('hidden');
+      fetchLedger();
+    }
   }
 
-  // Command palette
+  /**
+   * Set Diff View Mode: 'split' or 'unified'.
+   */
+  function setDiffMode(mode) {
+    state.diffMode = mode;
+    localStorage.setItem('synapse_diff_mode', mode);
+
+    if (el.btnModeSplit) {
+      if (mode === 'split') {
+        el.btnModeSplit.classList.add('active');
+        el.btnModeSplit.setAttribute('aria-pressed', 'true');
+      } else {
+        el.btnModeSplit.classList.remove('active');
+        el.btnModeSplit.setAttribute('aria-pressed', 'false');
+      }
+    }
+
+    if (el.btnModeUnified) {
+      if (mode === 'unified') {
+        el.btnModeUnified.classList.add('active');
+        el.btnModeUnified.setAttribute('aria-pressed', 'true');
+      } else {
+        el.btnModeUnified.classList.remove('active');
+        el.btnModeUnified.setAttribute('aria-pressed', 'false');
+      }
+    }
+
+    if (state.activeDiff) {
+      renderActiveDiff();
+    }
+  }
+
+  /**
+   * Fetch initial server status (vault path, etc.)
+   */
+  async function fetchServerStatus() {
+    try {
+      const res = await fetch('/api/status');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.vault_path) {
+        state.vaultPath = data.vault_path;
+        if (el.vaultPathText) el.vaultPathText.textContent = data.vault_path;
+      }
+    } catch (err) {
+      console.warn('Could not fetch server status:', err);
+    }
+  }
+
+  /**
+   * Fetch pending agent branches from /api/pending.
+   */
+  async function fetchPendingBranches(targetBranchToSelect) {
+    try {
+      const res = await fetch('/api/pending');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const branches = await res.json();
+      state.branches = Array.isArray(branches) ? branches : (branches.branches || []);
+
+      updatePendingCounters();
+      renderPendingQueue();
+
+      if (state.branches.length === 0) {
+        renderEmptyState();
+      } else {
+        let selectIdx = 0;
+        if (targetBranchToSelect) {
+          const found = state.branches.findIndex((b) => b.branch === targetBranchToSelect);
+          if (found >= 0) selectIdx = found;
+        } else if (state.selectedBranch) {
+          const found = state.branches.findIndex((b) => b.branch === state.selectedBranch);
+          if (found >= 0) selectIdx = found;
+        }
+        selectBranch(selectIdx);
+      }
+    } catch (err) {
+      console.error('Error fetching pending branches:', err);
+    }
+  }
+
+  /**
+   * Update unmerged / pending counters in UI.
+   */
+  function updatePendingCounters() {
+    const count = state.branches.length;
+    if (el.pendingCounter) el.pendingCounter.textContent = String(count);
+    if (el.trayUnmergedCount) el.trayUnmergedCount.textContent = String(count);
+  }
+
+  /**
+   * Render pending queue list in Left Rail.
+   */
+  function renderPendingQueue() {
+    if (!el.pendingQueue) return;
+
+    if (state.branches.length === 0) {
+      el.pendingQueue.innerHTML = `
+        <div class="empty-state" id="pending-empty">
+          <div class="empty-state-title">Vault in Sync</div>
+          <div class="empty-state-desc">No unmerged agent branches currently pending review.</div>
+        </div>
+      `;
+      return;
+    }
+
+    el.pendingQueue.innerHTML = '';
+    state.branches.forEach((b, idx) => {
+      const item = document.createElement('div');
+      item.className = `branch-item ${idx === state.selectedIndex ? 'active' : ''}`;
+      item.setAttribute('role', 'listitem');
+      item.setAttribute('tabindex', '0');
+      item.dataset.index = String(idx);
+
+      const shortSha = (b.commit_sha || '').slice(0, 7);
+      const agentLabel = b.agent_id || 'agent';
+      const modifiedDisplay = b.files_touched && b.files_touched.length > 0
+        ? b.files_touched[0]
+        : (b.branch || 'unnamed');
+
+      item.innerHTML = `
+        <div class="branch-item-header">
+          <span class="agent-badge">${escapeHtml(agentLabel)}</span>
+          <span class="badge-tag" style="font-size: 10px;">${shortSha}</span>
+        </div>
+        <div class="branch-item-title" title="${escapeHtml(modifiedDisplay)}">${escapeHtml(modifiedDisplay)}</div>
+        <div class="branch-item-meta">
+          <span>+${b.insertions || 0} / -${b.deletions || 0}</span>
+          <span>•</span>
+          <span title="${escapeHtml(b.timestamp || '')}">${formatRelativeTime(b.timestamp)}</span>
+        </div>
+      `;
+
+      item.addEventListener('click', () => selectBranch(idx));
+      item.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          selectBranch(idx);
+        }
+      });
+
+      el.pendingQueue.appendChild(item);
+    });
+  }
+
+  /**
+   * Select a branch by index, highlight item, and fetch its diff.
+   */
+  function selectBranch(index) {
+    if (index < 0 || index >= state.branches.length) return;
+
+    state.selectedIndex = index;
+    state.selectedBranch = state.branches[index].branch;
+    state.activeFileIndex = 0;
+
+    // Update active highlight in queue
+    if (el.pendingQueue) {
+      const items = el.pendingQueue.querySelectorAll('.branch-item');
+      items.forEach((item, idx) => {
+        if (idx === index) {
+          item.classList.add('active');
+          item.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        } else {
+          item.classList.remove('active');
+        }
+      });
+    }
+
+    const b = state.branches[index];
+    if (el.activeAgentBadge) el.activeAgentBadge.textContent = b.agent_id || 'agent';
+    if (el.activeBranchName) el.activeBranchName.textContent = b.branch || 'agent/...';
+    if (el.activeCommitSha) el.activeCommitSha.textContent = (b.commit_sha || 'HEAD').slice(0, 7);
+
+    if (el.btnMerge) {
+      el.btnMerge.disabled = false;
+      el.btnMerge.removeAttribute('aria-disabled');
+    }
+    if (el.btnReject) {
+      el.btnReject.disabled = false;
+      el.btnReject.removeAttribute('aria-disabled');
+    }
+
+    fetchDiff(state.selectedBranch);
+  }
+
+  /**
+   * Fetch diff payload from /api/diff?branch=...
+   */
+  async function fetchDiff(branchName) {
+    try {
+      if (el.diffLines) {
+        el.diffLines.innerHTML = `
+          <div class="empty-state" style="padding: var(--space-8);">
+            <div class="empty-state-desc">Loading diff...</div>
+          </div>
+        `;
+      }
+
+      const res = await fetch(`/api/diff?branch=${encodeURIComponent(branchName)}`);
+      if (!res.ok) {
+        throw new Error(`Failed to load diff: HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      state.activeDiff = data;
+
+      renderActiveDiff();
+      updateRightRailMetadata(data);
+    } catch (err) {
+      console.error('Error fetching diff:', err);
+      if (el.diffLines) {
+        el.diffLines.innerHTML = `
+          <div class="empty-state" style="padding: var(--space-8);">
+            <div class="empty-state-title" style="color: var(--git-removed-text);">Error Loading Diff</div>
+            <div class="empty-state-desc">${escapeHtml(err.message)}</div>
+          </div>
+        `;
+      }
+    }
+  }
+
+  /**
+   * Render the active diff payload using window.DiffViewer.
+   */
+  function renderActiveDiff() {
+    if (!state.activeDiff) return;
+    const diff = state.activeDiff;
+
+    // Header filename & stats
+    const files = diff.files && diff.files.length > 0
+      ? diff.files
+      : [{
+          path: (diff.modified_files && diff.modified_files[0]) || 'Note',
+          hunks: diff.hunks || [],
+        }];
+
+    const activeFile = files[state.activeFileIndex] || files[0];
+    const filename = activeFile.path || (diff.modified_files && diff.modified_files[0]) || 'Note';
+
+    if (el.diffFilename) {
+      el.diffFilename.textContent = filename;
+      el.diffFilename.title = filename;
+    }
+
+    // Update Obsidian link
+    if (el.btnOpenObsidian) {
+      const vaultParam = encodeURIComponent(state.vaultPath.split(/[\\/]/).pop() || 'vault');
+      const fileParam = encodeURIComponent(filename);
+      el.btnOpenObsidian.href = `obsidian://open?vault=${vaultParam}&file=${fileParam}`;
+      el.btnOpenObsidian.style.display = 'inline-flex';
+    }
+
+    // Provenance reasoning
+    if (window.DiffViewer && window.DiffViewer.formatReasoning) {
+      const reasoningHtml = window.DiffViewer.formatReasoning(diff.reasoning);
+      if (el.provenanceReasoningText) el.provenanceReasoningText.innerHTML = reasoningHtml;
+    } else if (el.provenanceReasoningText) {
+      el.provenanceReasoningText.textContent = diff.reasoning || 'No explicit reasoning recorded.';
+    }
+
+    // Delegate rendering to DiffViewer
+    if (window.DiffViewer && window.DiffViewer.renderDiff) {
+      window.DiffViewer.renderDiff(
+        diff,
+        state.diffMode,
+        state.activeFileIndex,
+        el.diffLines,
+        el.frontmatterContainer
+      );
+    }
+
+    // Calculate diff stats
+    let additions = 0;
+    let deletions = 0;
+    for (const h of activeFile.hunks || []) {
+      for (const line of h.lines || []) {
+        if (line.op === '+') additions++;
+        if (line.op === '-') deletions++;
+      }
+    }
+    if (el.diffStats) {
+      el.diffStats.textContent = `+${additions} / -${deletions}`;
+    }
+  }
+
+  /**
+   * Update Right Rail metadata fields from diff content.
+   */
+  function updateRightRailMetadata(diffData) {
+    if (!diffData) return;
+
+    const files = diffData.files || [];
+    const activeFile = files[state.activeFileIndex] || files[0];
+    const newLines = (activeFile && activeFile.new_lines) || diffData.new_lines || [];
+
+    // Parse YAML metadata
+    const yaml = {};
+    let inBlock = false;
+    for (const line of newLines) {
+      const trimmed = line.trim();
+      if (trimmed === '---') {
+        if (!inBlock) {
+          inBlock = true;
+          continue;
+        } else break;
+      }
+      if (!inBlock) continue;
+      const colonIdx = trimmed.indexOf(':');
+      if (colonIdx > 0 && !trimmed.startsWith('-')) {
+        const k = trimmed.slice(0, colonIdx).trim();
+        const v = trimmed.slice(colonIdx + 1).trim();
+        yaml[k] = v;
+      }
+    }
+
+    const currentBranch = state.branches[state.selectedIndex];
+
+    if (el.metaNoteId) el.metaNoteId.textContent = yaml.id || (activeFile && activeFile.path) || '—';
+    if (el.metaNoteStatus) el.metaNoteStatus.textContent = yaml.status || 'draft';
+    if (el.metaSourceAgent) el.metaSourceAgent.textContent = yaml.source_agent || (currentBranch && currentBranch.agent_id) || 'agent';
+    if (el.metaConfidence) {
+      const conf = yaml.confidence || 'high';
+      el.metaConfidence.textContent = conf;
+      if (el.provenanceConfidence) el.provenanceConfidence.textContent = `Confidence: ${conf}`;
+    }
+    if (el.metaNoteTags) el.metaNoteTags.textContent = yaml.tags || '—';
+  }
+
+  /**
+   * Render High-Contrast "Vault in Sync" empty state.
+   */
+  function renderEmptyState() {
+    state.selectedIndex = -1;
+    state.selectedBranch = null;
+    state.activeDiff = null;
+
+    if (el.activeAgentBadge) el.activeAgentBadge.textContent = 'synapse';
+    if (el.activeBranchName) el.activeBranchName.textContent = 'No branch selected';
+    if (el.activeCommitSha) el.activeCommitSha.textContent = 'HEAD';
+
+    if (el.btnMerge) {
+      el.btnMerge.disabled = true;
+      el.btnMerge.setAttribute('aria-disabled', 'true');
+    }
+    if (el.btnReject) {
+      el.btnReject.disabled = true;
+      el.btnReject.setAttribute('aria-disabled', 'true');
+    }
+    if (el.btnOpenObsidian) el.btnOpenObsidian.style.display = 'none';
+
+    if (el.diffFilename) el.diffFilename.textContent = 'No file selected';
+    if (el.diffStats) el.diffStats.textContent = '+0 / -0';
+
+    if (el.provenanceReasoningText) {
+      el.provenanceReasoningText.textContent = 'All agent branches have been reviewed and merged into main.';
+    }
+
+    if (el.frontmatterContainer) {
+      el.frontmatterContainer.innerHTML = '';
+      el.frontmatterContainer.classList.add('hidden');
+    }
+
+    if (el.diffLines) {
+      el.diffLines.innerHTML = `
+        <div class="empty-state" style="padding: var(--space-12);">
+          <div class="empty-state-title" style="font-size: 18px; margin-bottom: var(--space-2); color: var(--git-added-text);">
+            ✓ Vault in Sync
+          </div>
+          <div class="empty-state-desc" style="max-width: 320px; font-size: 13px; line-height: 20px;">
+            All pending agent proposals have been reviewed. Local Git worktree is synchronized with main.
+          </div>
+        </div>
+      `;
+    }
+
+    if (el.metaNoteId) el.metaNoteId.textContent = '—';
+    if (el.metaNoteStatus) el.metaNoteStatus.textContent = '—';
+    if (el.metaSourceAgent) el.metaSourceAgent.textContent = '—';
+    if (el.metaConfidence) el.metaConfidence.textContent = '—';
+    if (el.metaNoteTags) el.metaNoteTags.textContent = '—';
+  }
+
+  /**
+   * Action: Approve & Merge ([A])
+   * Fast-forward merge via POST /api/merge.
+   * Updates UI in <100ms, advances to next branch, displays 5s undo snackbar.
+   */
+  async function executeMerge() {
+    if (state.selectedIndex < 0 || !state.selectedBranch) return;
+
+    const branchToMerge = state.selectedBranch;
+    const mergeIndex = state.selectedIndex;
+
+    if (el.btnMerge) el.btnMerge.disabled = true;
+
+    try {
+      const res = await fetch('/api/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branch: branchToMerge }),
+      });
+
+      const data = await res.json();
+
+      if (res.status === 200 && data.status === 'merged') {
+        state.lastMerge = {
+          branch: branchToMerge,
+          commit: data.commit,
+          prev_commit: data.prev_commit,
+          timestamp: Date.now(),
+        };
+
+        // 1. Announce to screen reader
+        announce(`Branch ${branchToMerge} merged to main`, 'polite');
+
+        // 2. Show 5-second undo toast
+        showUndoToast(branchToMerge, data.prev_commit);
+
+        // 3. Update pending branches list
+        state.branches.splice(mergeIndex, 1);
+        updatePendingCounters();
+        renderPendingQueue();
+
+        // 4. Auto-advance to next pending branch
+        if (state.branches.length === 0) {
+          renderEmptyState();
+        } else {
+          const nextIndex = mergeIndex < state.branches.length ? mergeIndex : state.branches.length - 1;
+          selectBranch(nextIndex);
+        }
+      } else if (res.status === 409) {
+        announce(`Merge conflict detected on ${branchToMerge}`, 'assertive');
+        alert(`Merge conflict detected on branch '${branchToMerge}'. Automatic fast-forward merge paused.`);
+        if (el.btnMerge) el.btnMerge.disabled = false;
+      } else {
+        throw new Error(data.error || `Merge failed (HTTP ${res.status})`);
+      }
+    } catch (err) {
+      console.error('Merge error:', err);
+      announce(`Merge failed: ${err.message}`, 'assertive');
+      alert(`Merge error: ${err.message}`);
+      if (el.btnMerge) el.btnMerge.disabled = false;
+    }
+  }
+
+  /**
+   * Display 5-second undo snackbar with countdown.
+   */
+  function showUndoToast(branchName, prevCommit) {
+    if (!el.undoToast) return;
+
+    if (state.undoTimeout) {
+      clearTimeout(state.undoTimeout);
+      state.undoTimeout = null;
+    }
+
+    if (el.toastMessage) {
+      const shortBranch = branchName.replace(/^agent\//, '');
+      el.toastMessage.textContent = `Merged ${shortBranch} to main`;
+    }
+
+    el.undoToast.classList.remove('hidden');
+
+    state.undoTimeout = setTimeout(() => {
+      hideUndoToast();
+    }, 5000);
+  }
+
+  function hideUndoToast() {
+    if (state.undoTimeout) {
+      clearTimeout(state.undoTimeout);
+      state.undoTimeout = null;
+    }
+    if (el.undoToast) {
+      el.undoToast.classList.add('hidden');
+    }
+  }
+
+  /**
+   * Roll back recent merge via POST /api/undo.
+   */
+  async function executeUndo() {
+    if (!state.lastMerge) return;
+
+    const undoTarget = state.lastMerge;
+    hideUndoToast();
+
+    try {
+      const res = await fetch('/api/undo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target_commit: undoTarget.prev_commit,
+          branch: undoTarget.branch,
+        }),
+      });
+
+      const data = await res.json();
+      if (res.ok && data.status === 'undone') {
+        announce(`Merge undone. Branch ${undoTarget.branch} restored.`, 'polite');
+        state.lastMerge = null;
+        await fetchPendingBranches(undoTarget.branch);
+      } else {
+        throw new Error(data.error || 'Failed to rollback merge');
+      }
+    } catch (err) {
+      console.error('Undo error:', err);
+      announce(`Undo failed: ${err.message}`, 'assertive');
+      alert(`Could not undo merge: ${err.message}`);
+    }
+  }
+
+  /**
+   * Action: Reject / Discard ([R])
+   * Opens micro-confirmation modal.
+   */
+  function promptReject() {
+    if (state.selectedIndex < 0 || !state.selectedBranch) return;
+
+    state.rejectModalOpen = true;
+    if (el.rejectBranchName) el.rejectBranchName.textContent = state.selectedBranch;
+    if (el.rejectOverlay) el.rejectOverlay.classList.remove('hidden');
+    if (el.btnConfirmReject) el.btnConfirmReject.focus();
+  }
+
+  function closeRejectModal() {
+    state.rejectModalOpen = false;
+    if (el.rejectOverlay) el.rejectOverlay.classList.add('hidden');
+    if (el.btnReject) el.btnReject.focus();
+  }
+
+  /**
+   * Confirm discard: calls POST /api/reject and removes branch cleanly.
+   */
+  async function confirmReject() {
+    if (!state.selectedBranch) return;
+
+    const branchToReject = state.selectedBranch;
+    const rejectIndex = state.selectedIndex;
+
+    closeRejectModal();
+
+    try {
+      const res = await fetch('/api/reject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branch: branchToReject }),
+      });
+
+      const data = await res.json();
+      if (res.ok && data.status === 'rejected') {
+        announce(`Branch ${branchToReject} discarded`, 'polite');
+
+        state.branches.splice(rejectIndex, 1);
+        updatePendingCounters();
+        renderPendingQueue();
+
+        if (state.branches.length === 0) {
+          renderEmptyState();
+        } else {
+          const nextIndex = rejectIndex < state.branches.length ? rejectIndex : state.branches.length - 1;
+          selectBranch(nextIndex);
+        }
+      } else {
+        throw new Error(data.error || 'Failed to discard branch');
+      }
+    } catch (err) {
+      console.error('Reject error:', err);
+      announce(`Discard failed: ${err.message}`, 'assertive');
+      alert(`Could not discard branch: ${err.message}`);
+    }
+  }
+
+  /**
+   * Command Palette (Cmd+K)
+   */
   function openPalette() {
     state.paletteOpen = true;
-    if (paletteOverlay) {
-      paletteOverlay.classList.remove('hidden');
-      if (paletteInput) {
-        paletteInput.focus();
-        paletteInput.select();
+    if (el.paletteOverlay) {
+      el.paletteOverlay.classList.remove('hidden');
+      if (el.paletteSearchInput) {
+        el.paletteSearchInput.value = '';
+        el.paletteSearchInput.focus();
+        renderPaletteResults('');
       }
     }
   }
 
   function closePalette() {
     state.paletteOpen = false;
-    if (paletteOverlay) {
-      paletteOverlay.classList.add('hidden');
-    }
+    if (el.paletteOverlay) el.paletteOverlay.classList.add('hidden');
   }
 
-  if (searchTrigger) {
-    searchTrigger.addEventListener('click', openPalette);
-  }
+  function renderPaletteResults(query) {
+    if (!el.paletteResults) return;
+    const cleanQ = (query || '').toLowerCase().trim();
 
-  if (paletteOverlay) {
-    paletteOverlay.addEventListener('click', (e) => {
-      if (e.target === paletteOverlay) closePalette();
+    const items = [];
+
+    // Commands
+    items.push({
+      title: 'Approve & Fast-Forward Merge',
+      desc: 'Merge active agent branch into main (Key: A)',
+      action: () => executeMerge(),
     });
-  }
-
-  // Reject modal
-  function closeRejectModal() {
-    state.rejectModalOpen = false;
-    if (rejectOverlay) {
-      rejectOverlay.classList.add('hidden');
-    }
-  }
-
-  if (btnCancelReject) {
-    btnCancelReject.addEventListener('click', closeRejectModal);
-  }
-
-  if (rejectOverlay) {
-    rejectOverlay.addEventListener('click', (e) => {
-      if (e.target === rejectOverlay) closeRejectModal();
+    items.push({
+      title: 'Reject & Discard Branch',
+      desc: 'Permanently delete active agent branch (Key: R)',
+      action: () => promptReject(),
     });
-  }
+    items.push({
+      title: 'Toggle Split / Side-by-Side Diff View',
+      desc: 'Switch diff layout to side-by-side mode',
+      action: () => setDiffMode('split'),
+    });
+    items.push({
+      title: 'Toggle Unified / Inline Diff View',
+      desc: 'Switch diff layout to single inline stream',
+      action: () => setDiffMode('unified'),
+    });
+    items.push({
+      title: 'Refresh Pending Branches',
+      desc: 'Reload unmerged agent branch queue from local git',
+      action: () => fetchPendingBranches(),
+    });
 
-  // Keyboard shortcut listener
-  window.addEventListener('keydown', (e) => {
-    // Cmd+K or Ctrl+K -> Command palette
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      if (state.paletteOpen) {
-        closePalette();
-      } else {
-        openPalette();
-      }
+    // Branches matching query
+    state.branches.forEach((b, idx) => {
+      items.push({
+        title: `Jump to Branch: ${b.branch}`,
+        desc: `Author: ${b.agent_id} • +${b.insertions} / -${b.deletions}`,
+        action: () => selectBranch(idx),
+      });
+    });
+
+    const filtered = cleanQ
+      ? items.filter((it) => it.title.toLowerCase().includes(cleanQ) || it.desc.toLowerCase().includes(cleanQ))
+      : items;
+
+    if (filtered.length === 0) {
+      el.paletteResults.innerHTML = `
+        <div class="empty-state" style="padding: var(--space-4);">
+          <div class="empty-state-desc">No matching commands or notes found.</div>
+        </div>
+      `;
       return;
     }
 
-    // Escape -> Close overlays
-    if (e.key === 'Escape') {
-      if (state.paletteOpen) {
+    el.paletteResults.innerHTML = '';
+    filtered.forEach((it, idx) => {
+      const row = document.createElement('div');
+      row.className = `palette-item ${idx === 0 ? 'selected' : ''}`;
+      row.setAttribute('role', 'option');
+      row.innerHTML = `
+        <div>
+          <div style="font-weight: 500; color: var(--text-primary);">${escapeHtml(it.title)}</div>
+          <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(it.desc)}</div>
+        </div>
+      `;
+      row.addEventListener('click', () => {
         closePalette();
-        e.preventDefault();
-      }
-      if (state.rejectModalOpen) {
-        closeRejectModal();
-        e.preventDefault();
-      }
-    }
-  });
+        it.action();
+      });
+      el.paletteResults.appendChild(row);
+    });
+  }
 
-  console.log('Synapse Cockpit UI shell initialized.');
+  /**
+   * Fetch Session Ledger for the Ledger Tab.
+   */
+  async function fetchLedger() {
+    if (!el.panelLedger) return;
+    try {
+      const res = await fetch('/api/ledger?limit=30');
+      if (!res.ok) return;
+      const data = await res.json();
+      const events = data.events || [];
+      const container = document.getElementById('ledger-timeline');
+      if (!container) return;
+
+      if (events.length === 0) {
+        container.innerHTML = `
+          <div class="empty-state" id="ledger-empty">
+            <div class="empty-state-title">Ledger Synchronized</div>
+            <div class="empty-state-desc">No tool execution events recorded in session ledger.</div>
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = '';
+      for (const ev of events) {
+        const item = document.createElement('div');
+        item.className = 'ledger-item';
+        item.innerHTML = `
+          <div class="ledger-item-header">
+            <span class="agent-badge">${escapeHtml(ev.agent_id || 'system')}</span>
+            <span>${escapeHtml(formatRelativeTime(ev.timestamp))}</span>
+          </div>
+          <div style="color: var(--text-primary); margin: 2px 0;"><strong>${escapeHtml(ev.tool_name || 'event')}</strong></div>
+          <div style="color: var(--text-muted); font-size: 11px;">${escapeHtml(ev.result_summary || 'executed')}</div>
+        `;
+        container.appendChild(item);
+      }
+    } catch (err) {
+      console.warn('Could not load ledger events:', err);
+    }
+  }
+
+  /**
+   * Relative time formatting helper.
+   */
+  function formatRelativeTime(isoString) {
+    if (!isoString) return '';
+    try {
+      const then = new Date(isoString).getTime();
+      const now = Date.now();
+      const diffSec = Math.floor((now - then) / 1000);
+      if (diffSec < 60) return `${Math.max(1, diffSec)}s ago`;
+      const diffMin = Math.floor(diffSec / 60);
+      if (diffMin < 60) return `${diffMin}m ago`;
+      const diffHours = Math.floor(diffMin / 60);
+      if (diffHours < 24) return `${diffHours}h ago`;
+      return `${Math.floor(diffHours / 24)}d ago`;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  // --- Keyboard Navigation & Event Listeners ---
+
+  function setupEventListeners() {
+    // Tab switching
+    if (el.tabPending) el.tabPending.addEventListener('click', () => switchTab('pending'));
+    if (el.tabLedger) el.tabLedger.addEventListener('click', () => switchTab('ledger'));
+
+    // Merge and Reject buttons
+    if (el.btnMerge) el.btnMerge.addEventListener('click', executeMerge);
+    if (el.btnReject) el.btnReject.addEventListener('click', promptReject);
+    if (el.btnUndoAction) el.btnUndoAction.addEventListener('click', executeUndo);
+
+    // Reject Dialog controls
+    if (el.btnCancelReject) el.btnCancelReject.addEventListener('click', closeRejectModal);
+    if (el.btnConfirmReject) el.btnConfirmReject.addEventListener('click', confirmReject);
+    if (el.rejectOverlay) {
+      el.rejectOverlay.addEventListener('click', (e) => {
+        if (e.target === el.rejectOverlay) closeRejectModal();
+      });
+    }
+
+    // Diff mode toggle buttons
+    if (el.btnModeSplit) el.btnModeSplit.addEventListener('click', () => setDiffMode('split'));
+    if (el.btnModeUnified) el.btnModeUnified.addEventListener('click', () => setDiffMode('unified'));
+
+    // Command palette search
+    if (el.searchTrigger) el.searchTrigger.addEventListener('click', openPalette);
+    if (el.paletteOverlay) {
+      el.paletteOverlay.addEventListener('click', (e) => {
+        if (e.target === el.paletteOverlay) closePalette();
+      });
+    }
+    if (el.paletteSearchInput) {
+      el.paletteSearchInput.addEventListener('input', (e) => {
+        renderPaletteResults(e.target.value);
+      });
+    }
+
+    // Keyboard Shortcuts
+    window.addEventListener('keydown', (e) => {
+      // 1. Command Palette: Cmd+K / Ctrl+K
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (state.paletteOpen) {
+          closePalette();
+        } else {
+          openPalette();
+        }
+        return;
+      }
+
+      // 2. Escape: Dismiss overlays
+      if (e.key === 'Escape') {
+        if (state.paletteOpen) {
+          closePalette();
+          e.preventDefault();
+          return;
+        }
+        if (state.rejectModalOpen) {
+          closeRejectModal();
+          e.preventDefault();
+          return;
+        }
+      }
+
+      // 3. Modal-specific keys: Enter inside Reject Modal
+      if (state.rejectModalOpen) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          confirmReject();
+          return;
+        }
+      }
+
+      // 4. Modal-specific keys: Enter inside Command Palette
+      if (state.paletteOpen) {
+        if (e.key === 'Enter') {
+          const selected = el.paletteResults.querySelector('.palette-item.selected');
+          if (selected) {
+            e.preventDefault();
+            selected.click();
+            return;
+          }
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          const items = Array.from(el.paletteResults.querySelectorAll('.palette-item'));
+          if (items.length > 0) {
+            e.preventDefault();
+            const currIdx = items.findIndex((it) => it.classList.contains('selected'));
+            const nextIdx = e.key === 'ArrowDown'
+              ? (currIdx + 1) % items.length
+              : (currIdx - 1 + items.length) % items.length;
+            items.forEach((it, idx) => it.classList.toggle('selected', idx === nextIdx));
+            items[nextIdx].scrollIntoView({ block: 'nearest' });
+            return;
+          }
+        }
+        return;
+      }
+
+      // Ignore single-keystroke review shortcuts when focus is inside text inputs/textareas
+      const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
+      if (activeTag === 'input' || activeTag === 'textarea' || document.activeElement.isContentEditable) {
+        return;
+      }
+
+      // Review Cockpit Single-Keystroke Shortcuts
+      if (e.key === 'a' || e.key === 'A') {
+        e.preventDefault();
+        executeMerge();
+      } else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        promptReject();
+      } else if (e.key === 'u' || e.key === 'U') {
+        if (!el.undoToast.classList.contains('hidden')) {
+          e.preventDefault();
+          executeUndo();
+        }
+      } else if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (state.branches.length > 0) {
+          const nextIdx = Math.min(state.selectedIndex + 1, state.branches.length - 1);
+          selectBranch(nextIdx);
+        }
+      } else if (e.key === 'k' || e.key === 'K' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (state.branches.length > 0) {
+          const prevIdx = Math.max(state.selectedIndex - 1, 0);
+          selectBranch(prevIdx);
+        }
+      }
+    });
+  }
+
+  // Initialization
+  async function init() {
+    setupEventListeners();
+    setDiffMode(state.diffMode);
+    await fetchServerStatus();
+    await fetchPendingBranches();
+    console.log('Synapse Review Cockpit client router initialized.');
+  }
+
+  // Expose test handles to window
+  window.__synapse_state = state;
+  window.__synapse_executeMerge = executeMerge;
+  window.__synapse_promptReject = promptReject;
+  window.__synapse_selectBranch = selectBranch;
+  window.__synapse_setDiffMode = setDiffMode;
+  window.__synapse_executeUndo = executeUndo;
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
 })();
