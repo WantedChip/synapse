@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "synapse-ui",
+  "compatibility_date": "2026-09-30",
+  "assets": {
+    "directory": "./synapse/ui",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": false
+  },
+  "env": {
+    "preview": {
+      "name": "synapse-ui-preview"
+    }
+  }
+  // Optional Custom Domain (Uncomment when domain is registered in Cloudflare):
+  // "routes": [
+  //   { "pattern": "synapse.yourdomain.com", "custom_domain": true }
+  // ]
+}

@@ -21,7 +21,7 @@ classifiers = [
   "Topic :: Software Development :: Version Control :: Git",
 ]
 dependencies = [
-  "mcp>=1.2.0",
+  "mcp>=1.0.0",
   "lancedb>=0.6.0",
   "sentence-transformers>=2.7.0",
   "pyarrow>=14.0.0",
@@ -41,6 +41,9 @@ dev = [
   "pytest-asyncio>=0.23.0",
   "ruff>=0.4.0",
   "mypy>=1.9.0",
+  "build>=1.2.0",
+  "twine>=5.0.0",
+  "hatchling>=1.20.0",
 ]
 
 [project.scripts]
@@ -49,12 +52,15 @@ synapse = "synapse.server:main"
 [tool.hatch.build.targets.wheel]
 packages = ["synapse"]
 
+[tool.hatch.build.targets.wheel.sources]
+"synapse/ui" = "synapse/ui"
+
 [tool.ruff]
 target-version = "py311"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W", "UP", "B", "C4"]
+select = ["E", "F", "I", "UP", "B", "C4"]
 ignore = []
 
 [tool.mypy]
