@@ -22,7 +22,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -965,13 +965,12 @@ DEFAULT_SECURITY_HEADERS: dict[str, str] = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "font-src 'self'; img-src 'self' data:; "
-        "connect-src 'self' http://localhost:* http://127.0.0.1:* "
-        "ws://localhost:* ws://127.0.0.1:*; "
-        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        "connect-src 'self' http://localhost:* http://127.0.0.1:*; "
+        "frame-ancestors 'none';"
     ),
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
-    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Referrer-Policy": "no-referrer",
     "Permissions-Policy": (
         "accelerometer=(), camera=(), geolocation=(), gyroscope=(), "
         "magnetometer=(), microphone=(), payment=(), usb=()"
@@ -1077,6 +1076,18 @@ def create_ui_app(
         Middleware(SecurityHeadersMiddleware, headers=file_headers),
     ]
 
+    async def serve_privacy(request: Request) -> FileResponse:
+        target = ui_path / "privacy.html"
+        return FileResponse(str(target) if target.exists() else str(ui_path / "index.html"))
+
+    async def serve_terms(request: Request) -> FileResponse:
+        target = ui_path / "terms.html"
+        return FileResponse(str(target) if target.exists() else str(ui_path / "index.html"))
+
+    async def serve_ai_security(request: Request) -> FileResponse:
+        target = ui_path / "ai-security.html"
+        return FileResponse(str(target) if target.exists() else str(ui_path / "index.html"))
+
     routes: list[Route | Mount] = [
         Route("/api/status", handle_status, methods=["GET"]),
         Route("/api/pending", handle_pending, methods=["GET"]),
@@ -1089,6 +1100,10 @@ def create_ui_app(
         Route("/api/ledger", handle_ledger, methods=["GET"]),
         Route("/api/search", handle_search, methods=["POST"]),
         Route("/api/query", handle_search, methods=["POST"]),
+        Route("/privacy", serve_privacy, methods=["GET"]),
+        Route("/terms", serve_terms, methods=["GET"]),
+        Route("/ai-security", serve_ai_security, methods=["GET"]),
+        Route("/ai-advisory", serve_ai_security, methods=["GET"]),
     ]
 
     routes.append(

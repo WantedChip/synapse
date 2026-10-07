@@ -316,12 +316,9 @@
     <!-- Bottom Status Tray (28px) -->
     <footer class="status-tray" id="status-tray" role="contentinfo">
       <div class="tray-left">
-        <span class="tray-badge" id="tray-port">
-          <span class="dot-live"></span> localhost:8765
-        </span>
-        <span class="tray-badge" id="tray-head">
-          HEAD: <code id="tray-head-sha">main</code>
-        </span>
+        <span class="tray-badge" id="tray-port">[● localhost:8765]</span>
+        <span class="tray-badge" id="tray-head">[HEAD: <code id="tray-head-sha">main</code>]</span>
+        <span class="tray-divider">|</span>
         <span class="tray-badge" id="tray-unmerged">
           <span id="tray-unmerged-count">0</span> unmerged
         </span>
@@ -338,13 +335,38 @@
 
       <div class="tray-right">
         <div class="tray-links">
-          <a href="#privacy" class="tray-link" id="link-privacy">Privacy</a>
-          <a href="#terms" class="tray-link" id="link-terms">Terms</a>
-          <a href="#ai-advisory" class="tray-link" id="link-ai-advisory">AI Advisory</a>
-          <a href="#license" class="tray-link" id="link-license">Apache 2.0</a>
+          <a href="#/privacy" class="tray-link" id="link-privacy">Privacy</a> &bull;
+          <a href="#/terms" class="tray-link" id="link-terms">Terms</a> &bull;
+          <a href="#/ai-security" class="tray-link" id="link-ai-advisory">AI Advisory</a> &bull;
+          <a href="LICENSE" class="tray-link" id="link-license">Apache 2.0</a>
         </div>
       </div>
     </footer>
+
+    <!-- Policy Document Modal View (Compliance Dialog) -->
+    <div class="modal-overlay hidden" id="policy-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="policy-modal-title">
+      <div class="policy-dialog" id="policy-modal">
+        <div class="policy-header">
+          <div class="policy-header-left">
+            <h3 class="policy-title" id="policy-modal-title">Policy Document</h3>
+            <span class="policy-badge" id="policy-modal-badge">Compliance</span>
+          </div>
+          <button class="btn btn-ghost btn-icon" id="btn-close-policy" aria-label="Close policy modal">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+        <div class="policy-body" id="policy-modal-content">
+          <!-- Populated dynamically by client router -->
+        </div>
+        <div class="policy-footer">
+          <span>Local-First &bull; Zero Telemetry</span>
+          <span>Close <kbd>Esc</kbd></span>
+        </div>
+      </div>
+    </div>
 
     <!-- Command Palette Modal (Cmd+K) -->
     <div class="modal-overlay hidden" id="command-palette-overlay" role="dialog" aria-modal="true" aria-labelledby="palette-label">
@@ -363,8 +385,8 @@
           </div>
         </div>
         <div class="palette-footer">
-          <span>Navigate <kbd>↑</kbd><kbd>↓</kbd></span>
-          <span>Select <kbd>↵</kbd></span>
+          <span>Navigate <kbd>&uarr;</kbd><kbd>&darr;</kbd></span>
+          <span>Select <kbd>&crarr;</kbd></span>
           <span>Close <kbd>Esc</kbd></span>
         </div>
       </div>

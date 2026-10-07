@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Terms of Service &amp; License — Synapse Cockpit</title>
+  <meta name="description" content="Apache-2.0 open-source grant, git merge review responsibility disclaimer, and as-is warranty disclaimer for Synapse." />
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body class="policy-page">
+  <div class="policy-container">
+    <header class="policy-page-header">
+      <div class="policy-page-brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" fill="currentColor" />
+        </svg>
+        <span class="brand-title">Synapse</span>
+        <span class="policy-badge">Terms &amp; Software License</span>
+      </div>
+      <a href="/" class="policy-back-link">&larr; Return to Cockpit</a>
+    </header>
+
+    <main class="policy-page-main">
+      <div class="policy-card">
+        <div class="policy-title-row">
+          <h1 class="policy-doc-title">Terms of Service &amp; Software License</h1>
+          <span class="policy-meta-chip">Apache-2.0 License &bull; Copyright &copy; 2026 WantedChip</span>
+        </div>
+
+        <section class="policy-section">
+          <h2>1. Open Source License Grant (Apache 2.0)</h2>
+          <p>
+            Synapse is distributed under the terms of the <strong>Apache License, Version 2.0</strong> (the "License").
+            Copyright &copy; 2026 WantedChip.
+          </p>
+          <p>
+            You may obtain a copy of the License in the repository root or at
+            <a href="http://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">http://www.apache.org/licenses/LICENSE-2.0</a>.
+            Subject to the terms and conditions of this License, each Contributor hereby grants to You a perpetual,
+            worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce,
+            prepare derivative works of, publicly display, publicly perform, sublicense, and distribute the Work
+            and such Derivative Works in Source or Object form.
+          </p>
+        </section>
+
+        <section class="policy-section">
+          <h2>2. Git Merge Review Responsibility Disclaimer</h2>
+          <p>
+            Synapse automates Git branch creation and diff staging on isolated session branches
+            (<code>agent/{agent_id}/{session_id}</code>) inside an isolated worktree (<code>.synapse/worktree</code>).
+          </p>
+          <p>
+            <strong>The user retains sole and exclusive review authority over all git merges.</strong>
+            No note modification staged by an autonomous agent becomes part of your primary vault branch (<code>main</code>)
+            until explicitly merged via the Synapse Review Cockpit or through manual git commands executed by the user.
+          </p>
+          <p>
+            Maintainers and contributors assume <strong>zero liability</strong> for unvetted diff merges, data overwrites,
+            unintended formatting alterations, or unresolved git merge conflicts approved or executed by the user.
+            <strong>Users are solely responsible for maintaining regular, restorable backups or version-controlled remote repositories of their Obsidian vaults prior to executing autonomous multi-agent workflows.</strong>
+          </p>
+        </section>
+
+        <section class="policy-section">
+          <h2>3. "As-Is" Warranty &amp; Limitation of Liability</h2>
+          <p>
+            Unless required by applicable law or agreed to in writing, Licensor provides the Work (and each Contributor provides its Contributions)
+            on an <strong>"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND</strong>, either express or implied,
+            including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY,
+            or FITNESS FOR A PARTICULAR PURPOSE.
+          </p>
+          <p>
+            In no event and under no legal theory, whether in tort (including negligence), contract, or otherwise,
+            shall any Contributor be liable to You for damages, including any direct, indirect, special, incidental,
+            or consequential damages of any character arising as a result of this License or out of the use or
+            inability to use the Work (including but not limited to damages for loss of goodwill, work stoppage,
+            computer failure or malfunction, or any and all other commercial damages or losses).
+          </p>
+        </section>
+
+        <section class="policy-section">
+          <h2>4. User Responsibilities</h2>
+          <ul>
+            <li>Maintain safe local backups of all personal notes and files.</li>
+            <li>Carefully inspect all diffs in the Review Cockpit before pressing the Merge action.</li>
+            <li>Safeguard and properly configure your third-party LLM credentials and environment variables.</li>
+          </ul>
+        </section>
+      </div>
+    </main>
+
+    <footer class="policy-page-footer">
+      <div class="footer-status-tray">
+        <span>[● localhost:8765]</span> <span>[HEAD: main]</span> |
+        <a href="/privacy">Privacy</a> &bull;
+        <a href="/terms">Terms</a> &bull;
+        <a href="/ai-security">AI Advisory</a> &bull;
+        <a href="LICENSE">Apache 2.0</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

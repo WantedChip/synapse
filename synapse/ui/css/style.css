@@ -2054,6 +2054,293 @@ code, kbd, samp, pre {
   gap: var(--space-2);
 }
 
+/* Policy Modal & Standalone Document Views (High-Contrast Swiss Compliance Display) */
+.policy-dialog {
+  width: 100%;
+  max-width: 720px;
+  max-height: 82vh;
+  background-color: var(--bg-surface-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-component);
+  box-shadow: var(--shadow-overlay);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.policy-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface-card);
+}
+
+.policy-header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.policy-title {
+  font-family: var(--font-display);
+  font-size: var(--type-title-size);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.policy-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 2px 6px;
+  background-color: var(--bg-surface-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-micro);
+  color: var(--accent-synapse);
+}
+
+.policy-body {
+  padding: var(--space-4);
+  overflow-y: auto;
+  font-family: var(--font-body);
+  font-size: var(--type-body-size);
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.policy-body h2 {
+  font-family: var(--font-display);
+  font-size: var(--type-section-size);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-top: var(--space-4);
+  margin-bottom: var(--space-2);
+}
+
+.policy-body h2:first-child {
+  margin-top: 0;
+}
+
+.policy-body p {
+  margin-bottom: var(--space-3);
+}
+
+.policy-body ul {
+  margin-bottom: var(--space-3);
+  padding-left: var(--space-4);
+}
+
+.policy-body li {
+  margin-bottom: var(--space-1);
+}
+
+.policy-body code {
+  font-family: var(--font-mono);
+  font-size: var(--type-mono-code-size);
+  background-color: var(--bg-surface-subtle);
+  padding: 1px 5px;
+  border-radius: 2px;
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+}
+
+.policy-body pre {
+  margin-bottom: var(--space-3);
+  background-color: var(--bg-surface-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-micro);
+  padding: var(--space-2) var(--space-3);
+  overflow-x: auto;
+}
+
+.policy-body pre code {
+  background: transparent;
+  padding: 0;
+  border: none;
+}
+
+.policy-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-2) var(--space-4);
+  background-color: var(--bg-surface-card);
+  border-top: 1px solid var(--border-hairline);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.policy-footer kbd {
+  font-family: var(--font-mono);
+  padding: 1px 3px;
+  background-color: var(--bg-surface-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+}
+
+/* Standalone Policy Pages */
+.policy-page {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.policy-container {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  max-width: 860px;
+  margin: 0 auto;
+  width: 100%;
+  padding: var(--space-4);
+}
+
+.policy-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border-hairline);
+  margin-bottom: var(--space-4);
+}
+
+.policy-page-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.policy-back-link {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--accent-synapse);
+  text-decoration: none;
+  transition: color var(--duration-micro) var(--ease-out);
+}
+
+.policy-back-link:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
+.policy-page-main {
+  flex: 1;
+}
+
+.policy-card {
+  background-color: var(--bg-surface-card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-component);
+  padding: var(--space-6);
+  margin-bottom: var(--space-6);
+}
+
+.policy-title-row {
+  border-bottom: 1px solid var(--border-hairline);
+  padding-bottom: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.policy-doc-title {
+  font-family: var(--font-display);
+  font-size: var(--type-display-size);
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: var(--space-1);
+}
+
+.policy-meta-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.policy-section {
+  margin-bottom: var(--space-6);
+}
+
+.policy-section h2 {
+  font-family: var(--font-display);
+  font-size: var(--type-title-size);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: var(--space-2);
+}
+
+.policy-section p {
+  font-family: var(--font-body);
+  font-size: var(--type-body-size);
+  line-height: 1.6;
+  color: var(--text-secondary);
+  margin-bottom: var(--space-3);
+}
+
+.policy-section ul {
+  padding-left: var(--space-4);
+  margin-bottom: var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--type-body-size);
+  line-height: 1.6;
+}
+
+.policy-section li {
+  margin-bottom: var(--space-1);
+}
+
+.policy-section code {
+  font-family: var(--font-mono);
+  font-size: var(--type-mono-code-size);
+  background-color: var(--bg-surface-subtle);
+  padding: 2px 6px;
+  border-radius: var(--radius-micro);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+}
+
+.policy-section pre {
+  background-color: var(--bg-surface-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-micro);
+  padding: var(--space-3);
+  overflow-x: auto;
+  margin-bottom: var(--space-3);
+}
+
+.policy-section pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.policy-page-footer {
+  border-top: 1px solid var(--border-hairline);
+  padding: var(--space-3) 0;
+}
+
+.footer-status-tray {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.footer-status-tray a {
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+
+.footer-status-tray a:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
 /* Toast / Snackbar */
 .toast-container {
   position: fixed;

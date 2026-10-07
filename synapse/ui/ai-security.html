@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Third-Party AI Advisory — Synapse Cockpit</title>
+  <meta name="description" content="Guidance on protecting API keys, cloud model transmission boundaries, and excluding confidential notes in Synapse." />
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body class="policy-page">
+  <div class="policy-container">
+    <header class="policy-page-header">
+      <div class="policy-page-brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" fill="currentColor" />
+        </svg>
+        <span class="brand-title">Synapse</span>
+        <span class="policy-badge">Security &amp; AI Advisory</span>
+      </div>
+      <a href="/" class="policy-back-link">&larr; Return to Cockpit</a>
+    </header>
+
+    <main class="policy-page-main">
+      <div class="policy-card">
+        <div class="policy-title-row">
+          <h1 class="policy-doc-title">Third-Party AI Data Advisory</h1>
+          <span class="policy-meta-chip">Security Guidelines &bull; BYOK Architecture</span>
+        </div>
+
+        <section class="policy-section">
+          <h2>1. The Bring-Your-Own-Key (BYOK) Security Model</h2>
+          <p>
+            Synapse provides Model Context Protocol (MCP) server endpoints that connect your local Obsidian vault
+            to autonomous AI developer agents. Synapse maintainers do not operate a hosted SaaS, do not proxy network
+            traffic, and never receive or store your third-party API credentials.
+          </p>
+          <p>
+            You are responsible for safely managing the credentials of the AI tools you connect:
+          </p>
+          <ul>
+            <li>
+              <strong>Environment Variables:</strong> Store API keys in protected local environment variables
+              (e.g., <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>) rather than hardcoded configuration files.
+            </li>
+            <li>
+              <strong>Client Configuration:</strong> Configure credentials in local client manifests
+              (such as <code>claude_desktop.json</code> or Cursor project configs) that remain outside git tracking.
+            </li>
+            <li>
+              <strong>Never Commit Secrets:</strong> Never write API keys, passwords, or tokens directly into
+              your Obsidian markdown notes or version control repositories.
+            </li>
+          </ul>
+        </section>
+
+        <section class="policy-section">
+          <h2>2. Cloud Model Transmission Boundaries</h2>
+          <p>
+            When utilizing cloud-connected AI agents (such as Claude Code via Anthropic or Cursor via OpenAI):
+          </p>
+          <ul>
+            <li>
+              <strong>MCP Retrieval Payloads:</strong> Tool calls executed by agents (such as <code>search_vault</code>,
+              <code>get_note</code>, or <code>get_graph_context</code>) return relevant excerpts of your notes to the agent.
+              These excerpts are transmitted across the Internet directly between your client agent and the AI model vendor.
+            </li>
+            <li>
+              <strong>Vendor Terms &amp; Privacy:</strong> Data transmitted to external AI providers is governed by your
+              direct customer relationship with each provider. Review your provider's data retention, privacy,
+              and model training policies.
+            </li>
+            <li>
+              <strong>Zero-Egress Alternative:</strong> If you require 100% air-gapped data confidentiality, configure
+              Synapse to pair with local offline inference engines such as <strong>Ollama</strong> or <strong>LM Studio</strong>
+              (<code>http://localhost:11434</code>). With local models, zero data ever leaves your computer.
+            </li>
+          </ul>
+        </section>
+
+        <section class="policy-section">
+          <h2>3. Excluding Confidential Notes from Indexing</h2>
+          <p>
+            To prevent sensitive, proprietary, or personal notes from ever being indexed or retrieved into AI tool context:
+          </p>
+          <ul>
+            <li>
+              <strong>Configuration Folder Exclusions:</strong> Add folders to <code>exclude_folders</code> in
+              <code>config/synapse.yaml</code>:
+              <pre><code>vault_path: "~/obsidian/vault"
+exclude_folders:
+  - ".git"
+  - ".obsidian"
+  - "Private"
+  - "Finance"
+  - "Personal"</code></pre>
+            </li>
+            <li>
+              <strong>Frontmatter Ignore Tag:</strong> Add <code>synapse_ignore: true</code> to the YAML frontmatter
+              of any specific markdown file to completely bypass chunking, vector embedding, and MCP search retrieval:
+              <pre><code>---
+title: Confidential Notes
+synapse_ignore: true
+---</code></pre>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </main>
+
+    <footer class="policy-page-footer">
+      <div class="footer-status-tray">
+        <span>[● localhost:8765]</span> <span>[HEAD: main]</span> |
+        <a href="/privacy">Privacy</a> &bull;
+        <a href="/terms">Terms</a> &bull;
+        <a href="/ai-security">AI Advisory</a> &bull;
+        <a href="LICENSE">Apache 2.0</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

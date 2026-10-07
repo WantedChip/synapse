@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Synapse Cockpit</title>
+  <meta name="description" content="Local-first architecture declaration, zero telemetry disclosure, local database paths, BYOK cloud boundary, and synapse purge instructions." />
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body class="policy-page">
+  <div class="policy-container">
+    <header class="policy-page-header">
+      <div class="policy-page-brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" fill="currentColor" />
+        </svg>
+        <span class="brand-title">Synapse</span>
+        <span class="policy-badge">Compliance / GDPR / ePrivacy</span>
+      </div>
+      <a href="/" class="policy-back-link">&larr; Return to Cockpit</a>
+    </header>
+
+    <main class="policy-page-main">
+      <div class="policy-card">
+        <div class="policy-title-row">
+          <h1 class="policy-doc-title">Privacy Policy</h1>
+          <span class="policy-meta-chip">Last updated: October 2026 &bull; Zero Telemetry</span>
+        </div>
+
+        <section class="policy-section">
+          <h2>1. Core Local-First Architecture</h2>
+          <p>
+            Synapse is an open-source, local-first Model Context Protocol (MCP) memory sidecar for Obsidian.
+            Synapse maintainers operate <strong>no central cloud servers</strong>, collect <strong>no telemetry</strong>,
+            and possess <strong>zero access</strong> to your Obsidian vaults, markdown notes, vector embeddings,
+            graph structures, or search queries. All indexing, retrieval, git branch management, and review operations
+            execute entirely on your local machine (<code>localhost</code>).
+          </p>
+        </section>
+
+        <section class="policy-section">
+          <h2>2. Zero Telemetry &amp; Offline Font Mandate</h2>
+          <p>
+            Synapse is engineered under strict Data Protection by Design and Default (GDPR Art. 25).
+            The software contains zero tracking cookies, zero analytics beacons, zero advertising pixels,
+            and zero crash-reporting services phoning home.
+          </p>
+          <p>
+            In compliance with the Munich Regional Court ruling (<em>Landgericht M&uuml;nchen I</em>, Case No. 3 O 17493/20),
+            all typography (<em>Instrument Sans</em>, <em>Plus Jakarta Sans</em>, and <em>Geist Mono</em>) is bundled offline
+            as <code>.woff2</code> assets directly within the application package (<code>synapse/ui/fonts/</code>).
+            Zero network requests are ever made to Google Fonts servers or third-party CDNs.
+          </p>
+          <p>
+            A strict Content Security Policy (CSP) header is enforced by the local server:
+          </p>
+          <pre><code>Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' http://localhost:* http://127.0.0.1:*; frame-ancestors 'none';</code></pre>
+        </section>
+
+        <section class="policy-section">
+          <h2>3. On-Device Data Storage &amp; File Paths</h2>
+          <p>All data processed by Synapse resides exclusively on your local workstation:</p>
+          <ul>
+            <li><strong>Markdown Vault Notes:</strong> Remain untouched in your designated Obsidian directory (<code>vault_path/*.md</code>).</li>
+            <li><strong>Vector Embeddings:</strong> Embedded LanceDB vector tables stored on local disk at <code>~/.synapse/lancedb/</code>.</li>
+            <li><strong>Topological Knowledge Graph:</strong> Relational wikilink and tag graph stored in embedded SQLite at <code>~/.synapse/graph.db</code>.</li>
+            <li><strong>Session Ledger:</strong> Append-only tool call provenance and audit logs stored locally at <code>~/.synapse/ledger.jsonl</code>.</li>
+            <li><strong>Isolated Worktree:</strong> Staged agent git branches located in the hidden worktree directory at <code>.synapse/worktree</code>.</li>
+          </ul>
+        </section>
+
+        <section class="policy-section">
+          <h2>4. Third-Party AI Models &amp; BYOK Cloud Boundaries</h2>
+          <p>
+            Synapse provides a clear technical boundary between local utilities and external Language Model (LLM) providers:
+          </p>
+          <ul>
+            <li>
+              <strong>Local Models (Ollama, LM Studio):</strong> When connected to a local inference daemon (<code>http://localhost:11434</code>),
+              100% of embeddings and summaries are generated locally. Zero data leaves your workstation.
+            </li>
+            <li>
+              <strong>Cloud Models (Claude Code, Cursor, OpenAI Codex):</strong> Synapse operates under a strict
+              <strong>Bring-Your-Own-Key (BYOK)</strong> model. Synapse does not broker, proxy, or retain your API keys.
+              When cloud agents invoke MCP retrieval tools (e.g., <code>search_vault</code>, <code>get_note</code>),
+              relevant note excerpts are transmitted directly by your client agent to the third-party AI provider
+              under your individual API credentials and terms of service.
+            </li>
+          </ul>
+        </section>
+
+        <section class="policy-section">
+          <h2>5. Browser Storage (ePrivacy Art. 5(3))</h2>
+          <p>
+            When utilizing the Web Cockpit (<code>http://localhost:8765</code>), browser <code>localStorage</code> is used
+            solely to store functional interface preferences (such as diff mode split/unified and layout pane dimensions).
+            Under ePrivacy Directive Art. 5(3) and UK PECR Reg 6, this storage is strictly necessary to deliver the
+            requested user interface and is exempt from cookie consent banner mandates.
+          </p>
+        </section>
+
+        <section class="policy-section">
+          <h2>6. Data Deletion &amp; <code>synapse purge</code> Instructions</h2>
+          <p>
+            You retain complete data sovereignty. You may delete or modify notes at any time directly in Obsidian.
+            To wipe all generated vector indexes, graph databases, and session ledgers from your system, run the
+            unified purge CLI command:
+          </p>
+          <pre><code>synapse purge</code></pre>
+          <p>
+            Alternatively, you can manually delete the <code>~/.synapse/</code> cache directory.
+            Unmerged agent branches can be permanently deleted using the review interface Discard action or by running:
+          </p>
+          <pre><code>git branch -D agent/{agent_id}/{session_id}</code></pre>
+        </section>
+      </div>
+    </main>
+
+    <footer class="policy-page-footer">
+      <div class="footer-status-tray">
+        <span>[● localhost:8765]</span> <span>[HEAD: main]</span> |
+        <a href="/privacy">Privacy</a> &bull;
+        <a href="/terms">Terms</a> &bull;
+        <a href="/ai-security">AI Advisory</a> &bull;
+        <a href="LICENSE">Apache 2.0</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

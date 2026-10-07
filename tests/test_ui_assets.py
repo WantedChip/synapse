@@ -282,7 +282,7 @@ class TestSecurityHeadersAndCsp:
 
         assert "X-Content-Type-Options: nosniff" in content
         assert "X-Frame-Options: DENY" in content
-        assert "Referrer-Policy: strict-origin-when-cross-origin" in content
+        assert "Referrer-Policy: no-referrer" in content
 
     def test_starlette_injects_security_headers_on_root(self, client: TestClient) -> None:
         """Starlette server must deliver CSP and security headers on GET /."""
@@ -299,7 +299,7 @@ class TestSecurityHeadersAndCsp:
 
         assert headers.get("x-content-type-options") == "nosniff"
         assert headers.get("x-frame-options") == "DENY"
-        assert headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+        assert headers.get("referrer-policy") == "no-referrer"
 
     def test_starlette_injects_security_headers_on_static_files(self, client: TestClient) -> None:
         """Starlette server must deliver security headers on static CSS and JS requests."""

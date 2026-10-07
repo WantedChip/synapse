@@ -23,6 +23,8 @@
     activeFileIndex: 0,
     inConflict: false,
     conflictPayload: null,
+    policyModalOpen: false,
+    activePolicy: null,
   };
 
   // DOM Cache
@@ -85,6 +87,13 @@
     paletteSearchInput: document.getElementById('palette-search-input'),
     paletteResults: document.getElementById('palette-results'),
     searchTrigger: document.getElementById('btn-search-trigger'),
+
+    // Policy Modal
+    policyOverlay: document.getElementById('policy-modal-overlay'),
+    policyTitle: document.getElementById('policy-modal-title'),
+    policyBadge: document.getElementById('policy-modal-badge'),
+    policyContent: document.getElementById('policy-modal-content'),
+    btnClosePolicy: document.getElementById('btn-close-policy'),
 
     // Reject Modal
     rejectOverlay: document.getElementById('reject-dialog-overlay'),
@@ -824,6 +833,122 @@
   }
 
   /**
+   * Policy Document Content & Compliance Routing
+   */
+  const POLICIES = {
+    privacy: {
+      title: 'Privacy Policy',
+      badge: 'Local-First / GDPR',
+      content: `
+        <h2>1. Core Local-First Architecture</h2>
+        <p>Synapse operates 100% on your local device (<code>localhost</code>). Maintainers run no central servers, collect zero telemetry, and possess no access to your Obsidian vaults, markdown notes, embeddings, or queries.</p>
+        <h2>2. Zero Telemetry & Offline Fonts</h2>
+        <p>Zero tracking cookies, zero analytics beacons, zero tracking pixels. Offline typography (<em>Instrument Sans</em>, <em>Plus Jakarta Sans</em>, <em>Geist Mono</em>) is bundled locally as <code>.woff2</code> assets inside <code>synapse/ui/fonts/</code> per Munich Regional Court (Case No. 3 O 17493/20). Zero network calls are made to Google Fonts.</p>
+        <h2>3. Local Storage Paths</h2>
+        <ul>
+          <li><strong>Vault Notes:</strong> Local disk only at configured <code>vault_path/*.md</code></li>
+          <li><strong>Vector Store:</strong> Embedded LanceDB at <code>~/.synapse/lancedb/</code></li>
+          <li><strong>Graph Store:</strong> Embedded SQLite at <code>~/.synapse/graph.db</code></li>
+          <li><strong>Session Ledger:</strong> Append-only log at <code>~/.synapse/ledger.jsonl</code></li>
+        </ul>
+        <h2>4. BYOK Cloud Boundaries</h2>
+        <p>Local models (Ollama, LM Studio) keep 100% of data offline. Cloud models (Claude Code, OpenAI) receive note snippets directly from client agents under your personal Bring-Your-Own-Key credentials. Synapse does not proxy or broker keys.</p>
+        <h2>5. Browser Storage</h2>
+        <p>Browser <code>localStorage</code> is used solely for functional preferences (diff mode, panel layouts) under ePrivacy Art. 5(3).</p>
+        <h2>6. Purge Instructions</h2>
+        <p>Purge all generated vector tables, graph databases, and session ledgers at any time via the unified CLI command: <code>synapse purge</code> or by removing the <code>~/.synapse/</code> cache directory.</p>
+      `,
+    },
+    terms: {
+      title: 'Terms of Service & License',
+      badge: 'Apache-2.0',
+      content: `
+        <h2>1. Open Source License Grant</h2>
+        <p>Distributed under the Apache License, Version 2.0. Copyright &copy; 2026 WantedChip. Perpetual, worldwide, royalty-free open-source license.</p>
+        <h2>2. Git Merge Review Responsibility</h2>
+        <p>Synapse automates branch staging in isolated <code>.synapse/worktree</code>. The user retains sole and exclusive review authority over all git merges into the vault.</p>
+        <p>Maintainers assume no liability for unvetted merges. Users are solely responsible for maintaining regular backups of their Obsidian vaults prior to executing autonomous agent workflows.</p>
+        <h2>3. As-Is Warranty Disclaimer</h2>
+        <p>The software is provided "AS IS", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties of title, non-infringement, merchantability, or fitness for a particular purpose.</p>
+      `,
+    },
+    'ai-security': {
+      title: 'Third-Party AI Advisory',
+      badge: 'Security / BYOK',
+      content: `
+        <h2>1. Protecting API Keys</h2>
+        <p>Never commit API keys into Obsidian vault notes or git repositories. Store credentials in environment variables (e.g., <code>ANTHROPIC_API_KEY</code>) or client manifests (<code>claude_desktop.json</code>).</p>
+        <h2>2. Cloud Model Transmission Boundaries</h2>
+        <p>When using cloud agents (Claude Code, Cursor, Codex), note excerpts retrieved by MCP tools (<code>search_vault</code>, <code>get_note</code>, <code>get_graph_context</code>) are transmitted to third-party AI providers under your credentials. For 100% offline isolation, configure local Ollama models (<code>http://localhost:11434</code>).</p>
+        <h2>3. Excluding Confidential Notes</h2>
+        <p>Exclude folders in <code>config/synapse.yaml</code> (e.g., <code>exclude_folders: [".git", ".obsidian", "Private"]</code>) or add <code>synapse_ignore: true</code> to note YAML frontmatter to prevent indexing.</p>
+      `,
+    },
+  };
+
+  function openPolicyModal(policyName, updateHash = true) {
+    const key = (policyName === 'ai-advisory' || policyName === 'ai-security') ? 'ai-security' : policyName;
+    const policy = POLICIES[key];
+    if (!policy) return;
+
+    state.policyModalOpen = true;
+    state.activePolicy = key;
+
+    if (el.policyTitle) el.policyTitle.textContent = policy.title;
+    if (el.policyBadge) el.policyBadge.textContent = policy.badge;
+    if (el.policyContent) el.policyContent.innerHTML = policy.content;
+
+    if (el.policyOverlay) {
+      el.policyOverlay.classList.remove('hidden');
+      el.policyOverlay.setAttribute('aria-hidden', 'false');
+    }
+
+    if (updateHash) {
+      const targetHash = '#/' + key;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+    }
+
+    announce(`Opened ${policy.title} modal`, 'polite');
+  }
+
+  function closePolicyModal(clearHash = true) {
+    if (!state.policyModalOpen) return;
+    state.policyModalOpen = false;
+    state.activePolicy = null;
+
+    if (el.policyOverlay) {
+      el.policyOverlay.classList.add('hidden');
+      el.policyOverlay.setAttribute('aria-hidden', 'true');
+    }
+
+    if (clearHash) {
+      if (window.location.hash && (window.location.hash.startsWith('#/') || window.location.hash.startsWith('#'))) {
+        history.pushState(null, '', window.location.pathname + window.location.search);
+      }
+    }
+
+    announce('Closed policy modal', 'polite');
+  }
+
+  function handleHashRoute() {
+    const raw = window.location.hash || '';
+    const clean = raw.replace(/^#\/?/, '').toLowerCase();
+    if (clean === 'privacy') {
+      openPolicyModal('privacy', false);
+    } else if (clean === 'terms') {
+      openPolicyModal('terms', false);
+    } else if (clean === 'ai-security' || clean === 'ai-advisory') {
+      openPolicyModal('ai-security', false);
+    } else {
+      if (state.policyModalOpen) {
+        closePolicyModal(false);
+      }
+    }
+  }
+
+  /**
    * Command Palette (Cmd+K)
    */
   function openPalette() {
@@ -1035,6 +1160,15 @@
       });
     }
 
+    // Policy modal controls & Hash Router
+    if (el.btnClosePolicy) el.btnClosePolicy.addEventListener('click', () => closePolicyModal(true));
+    if (el.policyOverlay) {
+      el.policyOverlay.addEventListener('click', (e) => {
+        if (e.target === el.policyOverlay) closePolicyModal(true);
+      });
+    }
+    window.addEventListener('hashchange', handleHashRoute);
+
     // Keyboard Shortcuts
     window.addEventListener('keydown', (e) => {
       // 1. Command Palette: Cmd+K / Ctrl+K
@@ -1050,6 +1184,11 @@
 
       // 2. Escape: Dismiss overlays
       if (e.key === 'Escape') {
+        if (state.policyModalOpen) {
+          closePolicyModal(true);
+          e.preventDefault();
+          return;
+        }
         if (state.paletteOpen) {
           closePalette();
           e.preventDefault();
@@ -1198,6 +1337,7 @@
 
     await fetchServerStatus();
     await fetchPendingBranches();
+    handleHashRoute();
     console.log('Synapse Review Cockpit client router initialized.');
   }
 
@@ -1210,6 +1350,9 @@
   window.__synapse_executeUndo = executeUndo;
   window.__synapse_switchTab = switchTab;
   window.__synapse_switchInspectorTab = switchInspectorTab;
+  window.__synapse_openPolicy = openPolicyModal;
+  window.__synapse_closePolicy = closePolicyModal;
+  window.__synapse_handleHashRoute = handleHashRoute;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
