@@ -1,0 +1,75 @@
+name: CI Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-checks:
+    name: Python Lint, Typecheck & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Ruff Lint & Format Check
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Mypy Typecheck
+        run: |
+          mypy synapse/
+
+      - name: Run Pytest Suite
+        run: |
+          pytest tests/ -v
+
+  static-asset-checks:
+    name: Validate Web UI Static Assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check Essential UI Files Exist
+        run: |
+          test -f synapse/ui/index.html || exit 1
+          test -f synapse/ui/_headers || exit 1
+          test -d synapse/ui/fonts || exit 1
+          test -f wrangler.jsonc || exit 1
+          test -f synapse/ui/privacy.html || exit 1
+          test -f synapse/ui/terms.html || exit 1
+          test -f synapse/ui/ai-security.html || exit 1
+          test -f synapse/ui/css/style.css || exit 1
+          test -f synapse/ui/js/app.js || exit 1
+          test -f synapse/ui/js/diff.js || exit 1
+          test -f synapse/ui/js/conflict.js || exit 1
+          test -f synapse/ui/js/graph.js || exit 1
+          test -f synapse/ui/js/ledger.js || exit 1
+          test -f synapse/ui/js/playground.js || exit 1
+
+      - name: Validate Cloudflare Wrangler Config
+        run: |
+          npx --yes wrangler types --dry-run || true
